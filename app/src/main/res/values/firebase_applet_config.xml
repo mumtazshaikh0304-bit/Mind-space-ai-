@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-mindspac-f7402615-de14-4b4e-99ba-3c255094f876</string>
+    <string name="recaptcha_site_key" translatable="false">6LdXLU0uAAAAALiiqhv0XlTKD6IZI300EYGLsm0u</string>
+</resources>

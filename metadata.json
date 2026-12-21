@@ -1,0 +1,6 @@
+{
+  "name": "Mind Space Ai",
+  "description": "Your Ultimate AI Super Assistant with multilingual chat, voice mode, image studio, coding studio, study mode, writing studio, and verified Google profiles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

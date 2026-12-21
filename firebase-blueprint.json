@@ -1,0 +1,83 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with verified badge, language, model, and theme preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the profile owner." },
+        "displayName": { "type": "string", "description": "User display name shown beside the verified blue tick." },
+        "email": { "type": "string", "description": "Verified Google account email address (owner-only PII)." },
+        "verifiedBadge": { "type": "boolean", "description": "True when verified via Google account profile." },
+        "preferredLanguage": { "type": "string", "enum": ["Auto", "English", "Roman Urdu", "Urdu", "Sindhi"] },
+        "preferredModel": { "type": "string", "enum": ["HYDROGEN", "REASONING", "FLASH_LITE"] },
+        "bio": { "type": "string", "description": "Short personal bio or tagline." },
+        "photoUrl": { "type": "string", "description": "Optional Google profile photo URL." },
+        "darkTheme": { "type": "boolean", "description": "Dark mode preference." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update." }
+      },
+      "required": ["userId", "displayName", "email", "verifiedBadge", "preferredLanguage", "preferredModel", "bio", "darkTheme", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Conversation thread metadata owned by a single user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "preview": { "type": "string" },
+        "modelMode": { "type": "string", "enum": ["HYDROGEN", "REASONING", "FLASH_LITE"] },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "preview", "modelMode", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single user or model turn inside a chat session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "text": { "type": "string" },
+        "modelUsed": { "type": "string" },
+        "showsCreatorPhoto": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "text", "showsCreatorPhoto", "createdAt"]
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "User-controlled personal AI memory fact included in assistant context.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "content": { "type": "string" },
+        "category": { "type": "string", "enum": ["Preference", "Language", "Work", "Study", "Personal"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "content", "category", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private user profile and verified Google account preferences."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "ChatSession" },
+      "description": "User-owned conversation threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Ordered turns belonging to a user chat session."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "UserMemory" },
+      "description": "Personal AI memory facts controlled by the user."
+    }
+  }
+}

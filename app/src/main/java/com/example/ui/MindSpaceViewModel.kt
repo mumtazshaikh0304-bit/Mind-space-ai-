@@ -1,0 +1,546 @@
+package com.example.ui
+
+import android.graphics.Bitmap
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.AiModelMode
+import com.example.data.AiService
+import com.example.data.CREATOR_NAME
+import com.example.data.ChartDataResult
+import com.example.data.ChatMessage
+import com.example.data.ChatSession
+import com.example.data.ImageAspectPreset
+import com.example.data.LocalDataStore
+import com.example.data.QuizQuestion
+import com.example.data.UserMemory
+import com.example.data.UserProfile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+private const val TAG = "MindSpaceVM"
+
+sealed interface StudioTextState {
+    data object Idle : StudioTextState
+    data object Loading : StudioTextState
+    data class Streaming(val text: String) : StudioTextState
+    data class Success(val text: String) : StudioTextState
+    data class Error(val message: String) : StudioTextState
+}
+
+sealed interface ImageStudioState {
+    data object Idle : ImageStudioState
+    data object Loading : ImageStudioState
+    data class Success(val bitmap: Bitmap, val prompt: String) : ImageStudioState
+    data class Error(val message: String) : ImageStudioState
+}
+
+sealed interface QuizStudioState {
+    data object Idle : QuizStudioState
+    data object Loading : QuizStudioState
+    data class Success(val topic: String, val questions: List<QuizQuestion>) : QuizStudioState
+    data class Error(val message: String) : QuizStudioState
+}
+
+sealed interface ChartStudioState {
+    data object Idle : ChartStudioState
+    data object Loading : ChartStudioState
+    data class Success(val chart: ChartDataResult) : ChartStudioState
+    data class Error(val message: String) : ChartStudioState
+}
+
+enum class MainTab { CHAT, VOICE, SPACE }
+
+enum class StudioModule(
+    val title: String,
+    val subtitle: String
+) {
+    IMAGE("Images", "Generate & edit AI art"),
+    CODING("Coding", "Code & live HTML preview"),
+    VIDEO("Video", "Scripts, analysis & summaries"),
+    STUDY("Study", "Math, science & AI quizzes"),
+    WRITING("Writing", "Emails, ads, Urdu & Sindhi"),
+    RESEARCH("Search", "Deep briefings & URL summary"),
+    DOCS("Documents", "Photo & file Q&A assistant"),
+    TOOLS("Tools", "Calculator & AI data charts"),
+    MEMORY("Memory", "Personal AI memory bank"),
+    PROFILE("Profile", "Verified profile & settings")
+}
+
+class MindSpaceViewModel(
+    private val store: LocalDataStore,
+    private val aiService: AiService = AiService()
+) : ViewModel() {
+
+    val profile: StateFlow<UserProfile> = store.profile
+    val chatSessions: StateFlow<List<ChatSession>> = store.chats
+    val memories: StateFlow<List<UserMemory>> = store.memories
+
+    private val _selectedTab = MutableStateFlow(MainTab.CHAT)
+    val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
+
+    private val _activeModule = MutableStateFlow<StudioModule?>(null)
+    val activeModule: StateFlow<StudioModule?> = _activeModule.asStateFlow()
+
+    private val _selectedModel = MutableStateFlow(AiModelMode.fromId(store.profile.value.preferredModel))
+    val selectedModel: StateFlow<AiModelMode> = _selectedModel.asStateFlow()
+
+    private val _selectedLanguage = MutableStateFlow(store.profile.value.preferredLanguage)
+    val selectedLanguage: StateFlow<String> = _selectedLanguage.asStateFlow()
+
+    private val _darkTheme = MutableStateFlow(store.profile.value.darkTheme)
+    val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
+
+    private val _activeChatId = MutableStateFlow<String?>(null)
+    val activeChatId: StateFlow<String?> = _activeChatId.asStateFlow()
+
+    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+
+    private val _streamingReply = MutableStateFlow<String?>(null)
+    val streamingReply: StateFlow<String?> = _streamingReply.asStateFlow()
+
+    private val _isChatSending = MutableStateFlow(false)
+    val isChatSending: StateFlow<Boolean> = _isChatSending.asStateFlow()
+
+    private val _chatError = MutableStateFlow<String?>(null)
+    val chatError: StateFlow<String?> = _chatError.asStateFlow()
+
+    private val _voiceResponse = MutableStateFlow("")
+    val voiceResponse: StateFlow<String> = _voiceResponse.asStateFlow()
+
+    private val _voiceIsThinking = MutableStateFlow(false)
+    val voiceIsThinking: StateFlow<Boolean> = _voiceIsThinking.asStateFlow()
+
+    private val _voiceShowsCreator = MutableStateFlow(false)
+    val voiceShowsCreator: StateFlow<Boolean> = _voiceShowsCreator.asStateFlow()
+
+    private val _voiceError = MutableStateFlow<String?>(null)
+    val voiceError: StateFlow<String?> = _voiceError.asStateFlow()
+
+    private val _voicePitch = MutableStateFlow(1.0f)
+    val voicePitch: StateFlow<Float> = _voicePitch.asStateFlow()
+
+    private val _voiceRate = MutableStateFlow(1.0f)
+    val voiceRate: StateFlow<Float> = _voiceRate.asStateFlow()
+
+    private val _voiceAutoSpeak = MutableStateFlow(true)
+    val voiceAutoSpeak: StateFlow<Boolean> = _voiceAutoSpeak.asStateFlow()
+
+    private val _imageState = MutableStateFlow<ImageStudioState>(ImageStudioState.Idle)
+    val imageState: StateFlow<ImageStudioState> = _imageState.asStateFlow()
+
+    private val _codingState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
+    val codingState: StateFlow<StudioTextState> = _codingState.asStateFlow()
+
+    private val _videoState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
+    val videoState: StateFlow<StudioTextState> = _videoState.asStateFlow()
+
+    private val _studyTextState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
+    val studyTextState: StateFlow<StudioTextState> = _studyTextState.asStateFlow()
+
+    private val _quizState = MutableStateFlow<QuizStudioState>(QuizStudioState.Idle)
+    val quizState: StateFlow<QuizStudioState> = _quizState.asStateFlow()
+
+    private val _writingState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
+    val writingState: StateFlow<StudioTextState> = _writingState.asStateFlow()
+
+    private val _researchState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
+    val researchState: StateFlow<StudioTextState> = _researchState.asStateFlow()
+
+    private val _docState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
+    val docState: StateFlow<StudioTextState> = _docState.asStateFlow()
+
+    private val _chartState = MutableStateFlow<ChartStudioState>(ChartStudioState.Idle)
+    val chartState: StateFlow<ChartStudioState> = _chartState.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    fun selectTab(tab: MainTab) {
+        _selectedTab.value = tab
+        if (tab != MainTab.SPACE) _activeModule.value = null
+    }
+
+    fun openModule(module: StudioModule?) {
+        _activeModule.value = module
+        if (module != null) _selectedTab.value = MainTab.SPACE
+    }
+
+    fun setModelMode(mode: AiModelMode) {
+        _selectedModel.value = mode
+        val p = store.profile.value
+        store.saveProfile(p.displayName, p.email, p.bio, p.preferredLanguage, mode.id, _darkTheme.value)
+    }
+
+    fun setLanguage(lang: String) {
+        _selectedLanguage.value = lang
+        val p = store.profile.value
+        store.saveProfile(p.displayName, p.email, p.bio, lang, _selectedModel.value.id, _darkTheme.value)
+    }
+
+    fun setDarkTheme(dark: Boolean) {
+        _darkTheme.value = dark
+        val p = store.profile.value
+        store.saveProfile(p.displayName, p.email, p.bio, _selectedLanguage.value, _selectedModel.value.id, dark)
+    }
+
+    fun setVoiceSettings(pitch: Float, rate: Float, autoSpeak: Boolean) {
+        _voicePitch.value = pitch
+        _voiceRate.value = rate
+        _voiceAutoSpeak.value = autoSpeak
+    }
+
+    fun saveFullProfile(
+        displayName: String,
+        email: String,
+        bio: String,
+        language: String,
+        model: AiModelMode,
+        darkTheme: Boolean
+    ) {
+        _darkTheme.value = darkTheme
+        _selectedLanguage.value = language
+        _selectedModel.value = model
+        store.saveProfile(displayName, email, bio, language, model.id, darkTheme)
+        _statusMessage.value = "Verified profile saved!"
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun clearChatError() {
+        _chatError.value = null
+    }
+
+    fun startNewChat() {
+        _activeChatId.value = null
+        _messages.value = emptyList()
+        _streamingReply.value = null
+        _chatError.value = null
+        _selectedTab.value = MainTab.CHAT
+    }
+
+    fun openChatSession(chatId: String) {
+        _activeChatId.value = chatId
+        _messages.value = store.loadMessages(chatId)
+        _streamingReply.value = null
+        _chatError.value = null
+        _selectedTab.value = MainTab.CHAT
+    }
+
+    fun deleteChatSession(chatId: String) {
+        store.deleteChatSession(chatId)
+        if (_activeChatId.value == chatId) startNewChat()
+    }
+
+    fun sendChatMessage(
+        prompt: String,
+        attachedImage: Bitmap? = null,
+        attachedDocText: String? = null,
+        attachedDocName: String? = null
+    ) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty() && attachedImage == null && attachedDocText.isNullOrBlank()) return
+        if (_isChatSending.value) return
+
+        val effectivePrompt = trimmed.ifEmpty {
+            when {
+                attachedImage != null -> "Please analyze this image in detail."
+                !attachedDocName.isNullOrBlank() -> "Please summarize and explain this file: $attachedDocName"
+                else -> "Hello"
+            }
+        }
+
+        val displayUserText = buildString {
+            if (!attachedDocName.isNullOrBlank()) append("[File: $attachedDocName] ")
+            if (attachedImage != null) append("[Photo attached] ")
+            append(effectivePrompt)
+        }
+
+        viewModelScope.launch {
+            _isChatSending.value = true
+            _chatError.value = null
+            _streamingReply.value = ""
+
+            val priorHistory = _messages.value
+            val userMsg = ChatMessage(
+                id = "u_${UUID.randomUUID().toString().take(8)}",
+                userId = "local",
+                role = "user",
+                text = displayUserText,
+                showsCreatorPhoto = false
+            )
+            val updatedWithUser = priorHistory + userMsg
+            _messages.value = updatedWithUser
+
+            val chatId = _activeChatId.value ?: store.createChatSession(
+                title = effectivePrompt.take(46),
+                modelMode = _selectedModel.value
+            ).also { _activeChatId.value = it }
+
+            store.saveMessages(chatId, updatedWithUser)
+
+            try {
+                val outcome = aiService.streamChatTurn(
+                    history = priorHistory,
+                    userPrompt = effectivePrompt,
+                    modelMode = _selectedModel.value,
+                    language = _selectedLanguage.value,
+                    memories = memories.value,
+                    attachedImage = attachedImage,
+                    attachedDocumentText = attachedDocText
+                ) { partial, _ ->
+                    _streamingReply.value = partial
+                }
+
+                val modelMsg = ChatMessage(
+                    id = "m_${UUID.randomUUID().toString().take(8)}",
+                    userId = "local",
+                    role = "model",
+                    text = outcome.text,
+                    modelUsed = outcome.modelUsed,
+                    showsCreatorPhoto = outcome.showsCreatorPhoto
+                )
+                val finalMessages = _messages.value + modelMsg
+                _messages.value = finalMessages
+                _streamingReply.value = null
+
+                store.saveMessages(chatId, finalMessages)
+                store.updateChatMetadata(
+                    chatId = chatId,
+                    preview = outcome.text.replace("\n", " ").take(120),
+                    modelMode = _selectedModel.value,
+                    messageCount = finalMessages.size.toLong()
+                )
+            } catch (e: TimeoutCancellationException) {
+                _streamingReply.value = null
+                _chatError.value = "Response timed out. Please try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Chat generation error", e)
+                _streamingReply.value = null
+                _chatError.value = e.localizedMessage ?: "AI generation failed."
+            } finally {
+                _isChatSending.value = false
+            }
+        }
+    }
+
+    fun regenerateLastReply() {
+        if (_isChatSending.value) return
+        val current = _messages.value
+        val lastUserIndex = current.indexOfLast { it.role == "user" }
+        if (lastUserIndex < 0) return
+        val promptText = current[lastUserIndex].text
+        _messages.value = current.take(lastUserIndex)
+        sendChatMessage(promptText)
+    }
+
+    // --- Voice Mode ---
+
+    fun askVoiceAssistant(transcript: String, attachedImage: Bitmap? = null, onReadyToSpeak: (String) -> Unit) {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _voiceIsThinking.value = true
+            _voiceError.value = null
+            _voiceResponse.value = ""
+            _voiceShowsCreator.value = AiService.wantsCreatorPhoto(clean)
+            try {
+                val outcome = aiService.streamChatTurn(
+                    history = _messages.value.takeLast(8),
+                    userPrompt = clean,
+                    modelMode = AiModelMode.FLASH_LITE,
+                    language = _selectedLanguage.value,
+                    memories = memories.value,
+                    attachedImage = attachedImage
+                ) { partial, _ ->
+                    _voiceResponse.value = partial
+                }
+                _voiceResponse.value = outcome.text
+                _voiceShowsCreator.value = outcome.showsCreatorPhoto
+                if (_voiceAutoSpeak.value) {
+                    onReadyToSpeak(outcome.text)
+                }
+            } catch (e: TimeoutCancellationException) {
+                _voiceError.value = "Voice response timed out. Tap the orb to retry."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Voice AI error", e)
+                _voiceError.value = e.localizedMessage ?: "Voice AI request failed."
+            } finally {
+                _voiceIsThinking.value = false
+            }
+        }
+    }
+
+    fun setVoiceError(message: String?) {
+        _voiceError.value = message
+    }
+
+    // --- Image Studio ---
+
+    fun generateOrEditImage(
+        prompt: String,
+        style: String,
+        aspectPreset: ImageAspectPreset,
+        sourceBitmap: Bitmap? = null
+    ) {
+        if (prompt.isBlank()) {
+            _imageState.value = ImageStudioState.Error("Please enter an image prompt.")
+            return
+        }
+        viewModelScope.launch {
+            _imageState.value = ImageStudioState.Loading
+            try {
+                val bitmap = aiService.generateOrEditImage(prompt, style, aspectPreset, sourceBitmap)
+                _imageState.value = ImageStudioState.Success(bitmap, prompt)
+            } catch (e: TimeoutCancellationException) {
+                _imageState.value = ImageStudioState.Error("Image generation timed out after 60 seconds.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Image Studio error", e)
+                _imageState.value = ImageStudioState.Error(e.localizedMessage ?: "Image generation failed.")
+            }
+        }
+    }
+
+    private fun runTextStudio(
+        target: MutableStateFlow<StudioTextState>,
+        prompt: String,
+        systemPrompt: String,
+        modelMode: AiModelMode = AiModelMode.HYDROGEN,
+        image: Bitmap? = null
+    ) {
+        if (prompt.isBlank()) {
+            target.value = StudioTextState.Error("Please enter your request first.")
+            return
+        }
+        viewModelScope.launch {
+            target.value = StudioTextState.Loading
+            try {
+                val result = aiService.streamSinglePrompt(
+                    prompt = prompt,
+                    modelMode = modelMode,
+                    systemPrompt = systemPrompt,
+                    attachedImage = image
+                ) { partial ->
+                    target.value = StudioTextState.Streaming(partial)
+                }
+                target.value = StudioTextState.Success(result)
+            } catch (e: TimeoutCancellationException) {
+                target.value = StudioTextState.Error("Request timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Studio generation error", e)
+                target.value = StudioTextState.Error(e.localizedMessage ?: "Generation failed.")
+            }
+        }
+    }
+
+    fun runCodingStudio(language: String, task: String, mode: String) {
+        val sys = "You are Mind Space Ai Coding Studio (created by $CREATOR_NAME). Provide clean, production-quality, runnable code. When generating HTML/Web apps, return a single complete self-contained HTML file with inline CSS and JavaScript inside a ```html block so Live Preview can render it directly."
+        runTextStudio(_codingState, "Mode: $mode\nLanguage: $language\nTask:\n$task", sys, AiModelMode.REASONING)
+    }
+
+    fun runVideoStudio(taskType: String, prompt: String, image: Bitmap? = null) {
+        val sys = "You are Mind Space Ai Video Studio (created by $CREATOR_NAME). Generate detailed, production-ready video scripts, scene-by-scene storyboards, viral hooks, timestamps, summaries, and captions."
+        runTextStudio(_videoState, "Video Tool: $taskType\nDetails:\n$prompt", sys, AiModelMode.HYDROGEN, image)
+    }
+
+    fun runStudySolver(subject: String, question: String, image: Bitmap? = null) {
+        val sys = "You are Mind Space Ai Study Tutor (created by $CREATOR_NAME). Explain step by step clearly with formulas, worked calculations, and key takeaways. Match the user's language (English, Roman Urdu, Urdu, or Sindhi)."
+        runTextStudio(_studyTextState, "Subject: $subject\nQuestion:\n$question", sys, AiModelMode.REASONING, image)
+    }
+
+    fun runQuizGenerator(topic: String, difficulty: String) {
+        if (topic.isBlank()) {
+            _quizState.value = QuizStudioState.Error("Please enter a quiz topic.")
+            return
+        }
+        viewModelScope.launch {
+            _quizState.value = QuizStudioState.Loading
+            try {
+                val questions = aiService.generateQuiz(topic, difficulty, 5)
+                _quizState.value = QuizStudioState.Success(topic, questions)
+            } catch (e: TimeoutCancellationException) {
+                _quizState.value = QuizStudioState.Error("Quiz generation timed out.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Quiz error", e)
+                _quizState.value = QuizStudioState.Error(e.localizedMessage ?: "Failed to generate quiz.")
+            }
+        }
+    }
+
+    fun runWritingStudio(format: String, tone: String, language: String, prompt: String) {
+        val sys = "You are Mind Space Ai Writing Studio (created by $CREATOR_NAME). Produce polished, natural, publication-ready writing in $language with a $tone tone."
+        runTextStudio(_writingState, "Format: $format\nTone: $tone\nLanguage: $language\nBrief:\n$prompt", sys, AiModelMode.HYDROGEN)
+    }
+
+    fun runResearchStudio(mode: String, query: String) {
+        val sys = "You are Mind Space Ai Research Assistant (created by $CREATOR_NAME). Provide structured briefings with Executive Summary, Key Findings, Verified Concepts, Actionable Insights, and a note reminding users to double-check live breaking URLs or timestamps if needed."
+        runTextStudio(_researchState, "Task: $mode\nQuery/URL/Article:\n$query", sys, AiModelMode.REASONING)
+    }
+
+    fun runDocAnalysis(fileName: String, docText: String, question: String, image: Bitmap? = null) {
+        val sys = "You are Mind Space Ai Document & Photo Assistant (created by $CREATOR_NAME). Analyze attached images or document contents accurately, summarize clearly, and answer questions directly."
+        val prompt = buildString {
+            append("File/Source: $fileName\n")
+            if (docText.isNotBlank()) append("Extracted content:\n${docText.take(20_000)}\n\n")
+            append("Question: ${question.ifBlank { "Summarize this file and list the most important takeaways." }}")
+        }
+        runTextStudio(_docState, prompt, sys, AiModelMode.HYDROGEN, image)
+    }
+
+    fun runChartGenerator(prompt: String) {
+        if (prompt.isBlank()) {
+            _chartState.value = ChartStudioState.Error("Please describe the data or paste numbers to chart.")
+            return
+        }
+        viewModelScope.launch {
+            _chartState.value = ChartStudioState.Loading
+            try {
+                val result = aiService.generateChartData(prompt)
+                _chartState.value = ChartStudioState.Success(result)
+            } catch (e: TimeoutCancellationException) {
+                _chartState.value = ChartStudioState.Error("Chart generation timed out.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Chart error", e)
+                _chartState.value = ChartStudioState.Error(e.localizedMessage ?: "Failed to build chart.")
+            }
+        }
+    }
+
+    fun addMemory(content: String, category: String) {
+        store.addMemory(content, category)
+        _statusMessage.value = "Memory saved!"
+    }
+
+    fun deleteMemory(memoryId: String) {
+        store.deleteMemory(memoryId)
+    }
+
+    companion object {
+        fun provideFactory(store: LocalDataStore): ViewModelProvider.Factory = viewModelFactory {
+            initializer { MindSpaceViewModel(store = store) }
+        }
+    }
+}

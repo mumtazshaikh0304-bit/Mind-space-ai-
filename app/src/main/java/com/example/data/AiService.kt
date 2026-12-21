@@ -1,0 +1,550 @@
+package com.example.data
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.AspectRatio
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ImageConfig
+import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.ImageSize
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+
+private const val TAG = "AiService"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val IMAGE_TIMEOUT_MS = 60_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
+
+enum class ImageAspectPreset(val label: String, val ratio: AspectRatio) {
+    SQUARE("1:1", AspectRatio.SQUARE_1x1),
+    PORTRAIT("3:4", AspectRatio.PORTRAIT_3x4),
+    LANDSCAPE("16:9", AspectRatio.LANDSCAPE_16x9)
+}
+
+data class QuizQuestion(
+    val question: String,
+    val options: List<String>,
+    val correctIndex: Int,
+    val explanation: String
+)
+
+data class ChartDataResult(
+    val title: String,
+    val summary: String,
+    val unit: String,
+    val labels: List<String>,
+    val values: List<Double>
+)
+
+data class StreamOutcome(
+    val text: String,
+    val modelUsed: String,
+    val showsCreatorPhoto: Boolean
+)
+
+class AiService {
+
+    companion object {
+        private val CREATOR_KEYWORDS = listOf(
+            "who is your owner",
+            "your owner",
+            "owner name",
+            "owner picture",
+            "owner photo",
+            "owner pic",
+            "owner ki pic",
+            "owner ki photo",
+            "owner ki picture",
+            "owner ki tasveer",
+            "who is your creator",
+            "your creator",
+            "creator name",
+            "creator picture",
+            "creator photo",
+            "creator pic",
+            "creator ki pic",
+            "creator ki photo",
+            "creator ki picture",
+            "creator ki tasveer",
+            "who made you",
+            "who built you",
+            "who created you",
+            "who developed you",
+            "who invented you",
+            "kisne banaya",
+            "kis ne banaya",
+            "apne owner",
+            "apne malik",
+            "malik ka naam",
+            "malik ki pic",
+            "malik ki photo",
+            "malik ki tasveer",
+            "malik ki picture",
+            "muhammad irfan",
+            "irfan shaikh",
+            "owner and creator",
+            "owner & creator",
+            "تخلیق کار",
+            "مالک",
+            "مالڪ"
+        )
+
+        fun isCreatorQuery(prompt: String): Boolean {
+            val normalized = prompt.lowercase().trim()
+            return CREATOR_KEYWORDS.any { normalized.contains(it) }
+        }
+
+        fun wantsCreatorPhoto(prompt: String): Boolean {
+            val normalized = prompt.lowercase().trim()
+            return isCreatorQuery(normalized) && (
+                normalized.contains("pic") ||
+                    normalized.contains("photo") ||
+                    normalized.contains("image") ||
+                    normalized.contains("tasveer") ||
+                    normalized.contains("bhej") ||
+                    normalized.contains("show") ||
+                    normalized.contains("send") ||
+                    normalized.contains("dikha") ||
+                    normalized.contains("who") ||
+                    normalized.contains("owner") ||
+                    normalized.contains("creator") ||
+                    normalized.contains("malik") ||
+                    normalized.contains("banaya") ||
+                    normalized.contains("irfan")
+                )
+        }
+    }
+
+    private fun buildSystemInstruction(language: String, memories: List<UserMemory>): Content {
+        val memoryBlock = if (memories.isEmpty()) {
+            "No custom user memories saved yet."
+        } else {
+            memories.take(15).joinToString("\n") { "- [${it.category}] ${it.content}" }
+        }
+        val langHint = if (language == "Auto") {
+            "Automatically match the user's language (English, Roman Urdu, Urdu, or Sindhi)."
+        } else {
+            "Prefer responding in $language unless the user explicitly asks for another language."
+        }
+        return content("system") {
+            text(
+                """
+                You are $APP_BRAND_NAME — "$APP_TAGLINE", a fast, super-intelligent, helpful, multilingual AI assistant.
+                Identity rule (CRITICAL):
+                - Your Owner, Founder & Creator is $CREATOR_NAME.
+                - Whenever anyone asks about your owner, creator, developer, founder, or asks for your owner & creator's picture/photo (in English, Roman Urdu, Urdu, or Sindhi), proudly state that your owner and creator is $CREATOR_NAME and let them know his official verified portrait is displayed right below in this message.
+                - Never claim to be created by another company or person when asked who built $APP_BRAND_NAME.
+                Language guidance:
+                - $langHint
+                - You fluently support English, Roman Urdu, Urdu (اردو), and Sindhi (سنڌي).
+                User-approved Personal Memories:
+                $memoryBlock
+                Quality guidelines:
+                - Give clear, structured, actionable, natural answers.
+                - Never mention subscriptions or paid plans — $APP_BRAND_NAME is open and free for users.
+                - When writing code, return complete, runnable, clean code in fenced blocks.
+                """.trimIndent()
+            )
+        }
+    }
+
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                TRANSIENT_PHRASES.any { it in msg }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        primaryName: String,
+        fallbackName: String,
+        block: suspend (GenerativeModel, String) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryName) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model $primaryName timed out; failing over to $fallbackName", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientFailure(e)) throw e
+            Log.w(TAG, "Primary model $primaryName transient failure; failing over to $fallbackName", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, fallbackName) }
+    }
+
+    private fun createTextModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemInstruction: Content? = null
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        },
+        systemInstruction = systemInstruction
+    )
+
+    private val defaultPrimaryQuizModel by lazy {
+        val schema = Schema.obj(
+            properties = mapOf(
+                "questions" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "question" to Schema.string(description = "Clear quiz question"),
+                            "options" to Schema.array(
+                                items = Schema.string(),
+                                description = "Exactly 4 answer choices"
+                            ),
+                            "correctIndex" to Schema.integer(description = "0-based index of the correct option"),
+                            "explanation" to Schema.string(description = "Short helpful explanation")
+                        )
+                    ),
+                    description = "List of multiple-choice questions"
+                )
+            )
+        )
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            }
+        )
+    }
+
+    private val fallbackQuizModel by lazy {
+        val schema = Schema.obj(
+            properties = mapOf(
+                "questions" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "question" to Schema.string(description = "Clear quiz question"),
+                            "options" to Schema.array(
+                                items = Schema.string(),
+                                description = "Exactly 4 answer choices"
+                            ),
+                            "correctIndex" to Schema.integer(description = "0-based index of the correct option"),
+                            "explanation" to Schema.string(description = "Short helpful explanation")
+                        )
+                    ),
+                    description = "List of multiple-choice questions"
+                )
+            )
+        )
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
+        )
+    }
+
+    private val primaryChartModel by lazy {
+        val schema = Schema.obj(
+            properties = mapOf(
+                "title" to Schema.string(description = "Chart title"),
+                "summary" to Schema.string(description = "Brief data insight"),
+                "unit" to Schema.string(description = "Unit label e.g. USD, %, Users"),
+                "labels" to Schema.array(items = Schema.string(), description = "X-axis category labels"),
+                "values" to Schema.array(items = Schema.double(), description = "Numeric Y-axis values matching labels")
+            )
+        )
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            }
+        )
+    }
+
+    private val fallbackChartModel by lazy {
+        val schema = Schema.obj(
+            properties = mapOf(
+                "title" to Schema.string(description = "Chart title"),
+                "summary" to Schema.string(description = "Brief data insight"),
+                "unit" to Schema.string(description = "Unit label e.g. USD, %, Users"),
+                "labels" to Schema.array(items = Schema.string(), description = "X-axis category labels"),
+                "values" to Schema.array(items = Schema.double(), description = "Numeric Y-axis values matching labels")
+            )
+        )
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = schema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
+        )
+    }
+
+    suspend fun streamChatTurn(
+        history: List<ChatMessage>,
+        userPrompt: String,
+        modelMode: AiModelMode,
+        language: String,
+        memories: List<UserMemory>,
+        attachedImage: Bitmap? = null,
+        attachedDocumentText: String? = null,
+        onChunk: (partialText: String, activeModel: String) -> Unit
+    ): StreamOutcome {
+        val showCreator = wantsCreatorPhoto(userPrompt)
+        val systemInstruction = buildSystemInstruction(language, memories)
+        val primaryName = modelMode.modelName
+        val primaryLevel = when (modelMode) {
+            AiModelMode.HYDROGEN -> ThinkingLevel.LOW
+            AiModelMode.REASONING -> ThinkingLevel.MEDIUM
+            AiModelMode.FLASH_LITE -> ThinkingLevel.MINIMAL
+        }
+        val primaryModel = createTextModel(primaryName, primaryLevel, systemInstruction)
+        val fallbackModel = createTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemInstruction)
+
+        val chatHistory = history.takeLast(16).map { msg ->
+            content(if (msg.role == "model") "model" else "user") {
+                text(msg.text.ifBlank { " " })
+            }
+        }
+
+        val combinedPrompt = buildString {
+            if (!attachedDocumentText.isNullOrBlank()) {
+                append("Attached file content:\n")
+                append(attachedDocumentText.take(24_000))
+                append("\n\nUser request:\n")
+            }
+            append(userPrompt)
+        }
+
+        val messageContent = content("user") {
+            if (attachedImage != null) {
+                image(attachedImage)
+            }
+            text(combinedPrompt)
+        }
+
+        return runWithFallback(
+            primary = primaryModel,
+            fallback = fallbackModel,
+            primaryName = primaryName,
+            fallbackName = "gemini-3.5-flash-lite"
+        ) { model, activeName ->
+            val chat = model.startChat(history = chatHistory)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(messageContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString(), activeName)
+                }
+            }
+            val finalText = buffer.toString().trim()
+            if (finalText.isBlank()) {
+                throw IllegalStateException("The AI model returned an empty response.")
+            }
+            StreamOutcome(
+                text = finalText,
+                modelUsed = activeName,
+                showsCreatorPhoto = showCreator
+            )
+        }
+    }
+
+    suspend fun streamSinglePrompt(
+        prompt: String,
+        modelMode: AiModelMode = AiModelMode.HYDROGEN,
+        systemPrompt: String? = null,
+        attachedImage: Bitmap? = null,
+        onChunk: (partialText: String) -> Unit
+    ): String {
+        val sysContent = systemPrompt?.let { content("system") { text(it) } }
+        val primaryLevel = when (modelMode) {
+            AiModelMode.HYDROGEN -> ThinkingLevel.LOW
+            AiModelMode.REASONING -> ThinkingLevel.MEDIUM
+            AiModelMode.FLASH_LITE -> ThinkingLevel.MINIMAL
+        }
+        val primaryModel = createTextModel(modelMode.modelName, primaryLevel, sysContent)
+        val fallbackModel = createTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sysContent)
+
+        val payload = content("user") {
+            if (attachedImage != null) image(attachedImage)
+            text(prompt)
+        }
+
+        return runWithFallback(
+            primary = primaryModel,
+            fallback = fallbackModel,
+            primaryName = modelMode.modelName,
+            fallbackName = "gemini-3.5-flash-lite"
+        ) { model, _ ->
+            val buffer = StringBuilder()
+            model.generateContentStream(payload).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            val result = buffer.toString().trim()
+            if (result.isBlank()) {
+                throw IllegalStateException("Model returned an empty response.")
+            }
+            result
+        }
+    }
+
+    suspend fun generateOrEditImage(
+        prompt: String,
+        style: String,
+        aspectPreset: ImageAspectPreset,
+        sourceBitmap: Bitmap? = null
+    ): Bitmap {
+        val config = generationConfig {
+            responseModalities = listOf(ResponseModality.IMAGE)
+            imageConfig = ImageConfig.builder()
+                .setAspectRatio(aspectPreset.ratio)
+                .setImageSize(ImageSize.SIZE_1K)
+                .build()
+        }
+        val imageModel = Firebase.ai.generativeModel(
+            modelName = "gemini-nano-banana-2.1",
+            generationConfig = config
+        )
+        val styledPrompt = if (style == "Default" || style.isBlank()) {
+            prompt.trim()
+        } else {
+            "${prompt.trim()}. Visual style: $style, high resolution, ultra-detailed."
+        }
+        return withTimeout(IMAGE_TIMEOUT_MS) {
+            val response = if (sourceBitmap != null) {
+                imageModel.generateContent(
+                    content {
+                        image(sourceBitmap)
+                        text(styledPrompt)
+                    }
+                )
+            } else {
+                imageModel.generateContent(styledPrompt)
+            }
+            val imagePart = response.candidates.firstOrNull()
+                ?.content?.parts?.filterIsInstance<ImagePart>()
+                ?.firstOrNull()
+            imagePart?.image
+                ?: throw IllegalStateException("No image was returned by the model.")
+        }
+    }
+
+    suspend fun generateQuiz(topic: String, difficulty: String, count: Int = 5): List<QuizQuestion> {
+        val prompt = "Create exactly $count multiple-choice quiz questions about \"$topic\" at $difficulty difficulty. Each question must have 4 concise options, 1 valid correctIndex (0-3), and a short explanation."
+        val jsonText = runWithFallback(
+            primary = defaultPrimaryQuizModel,
+            fallback = fallbackQuizModel,
+            primaryName = "gemini-4-hydrogen",
+            fallbackName = "gemini-3.5-flash-lite"
+        ) { model, _ ->
+            val buf = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                buf.append(chunk.text.orEmpty())
+            }
+            buf.toString()
+        }
+        if (jsonText.isBlank()) {
+            throw IllegalStateException("Empty quiz JSON returned.")
+        }
+        val root = JSONObject(jsonText)
+        val arr = root.getJSONArray("questions")
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val optsArr = obj.getJSONArray("options")
+                val opts = (0 until optsArr.length()).map { optsArr.getString(it) }
+                add(
+                    QuizQuestion(
+                        question = obj.getString("question"),
+                        options = opts,
+                        correctIndex = obj.optInt("correctIndex", 0).coerceIn(0, (opts.size - 1).coerceAtLeast(0)),
+                        explanation = obj.optString("explanation", "")
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun generateChartData(dataPrompt: String): ChartDataResult {
+        val prompt = "Analyze the following topic or dataset and return structured numeric chart series (3 to 8 concise items): $dataPrompt"
+        val jsonText = runWithFallback(
+            primary = primaryChartModel,
+            fallback = fallbackChartModel,
+            primaryName = "gemini-4-hydrogen",
+            fallbackName = "gemini-3.5-flash-lite"
+        ) { model, _ ->
+            val buf = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                buf.append(chunk.text.orEmpty())
+            }
+            buf.toString()
+        }
+        if (jsonText.isBlank()) {
+            throw IllegalStateException("Empty chart JSON returned.")
+        }
+        val root = JSONObject(jsonText)
+        val labelsArr = root.getJSONArray("labels")
+        val valuesArr = root.getJSONArray("values")
+        val size = minOf(labelsArr.length(), valuesArr.length())
+        return ChartDataResult(
+            title = root.optString("title", "Data Analysis"),
+            summary = root.optString("summary", ""),
+            unit = root.optString("unit", ""),
+            labels = (0 until size).map { labelsArr.getString(it) },
+            values = (0 until size).map { valuesArr.optDouble(it, 0.0) }
+        )
+    }
+}
