@@ -274,7 +274,7 @@ fun ImageStudioScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        StudioScaffoldHeader("Image Studio", "Generate & edit images with Nano Banana 2.1", onBack)
+        StudioScaffoldHeader("Image Studio", "Free AI images • Edit with Nano Banana 2.1", onBack)
         Column(
             modifier = Modifier
                 .fillMaxSize()

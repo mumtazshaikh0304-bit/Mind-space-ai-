@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -20,11 +21,18 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 private const val TAG = "AiService"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -441,12 +449,70 @@ class AiService {
         }
     }
 
+    private val freeImageClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private fun isFreeTierQuotaError(e: Exception): Boolean {
+        if (e is QuotaExceededException) return true
+        val msg = e.message.orEmpty().lowercase()
+        return "quota exceeded" in msg ||
+            "free_tier" in msg ||
+            "free tier" in msg ||
+            "limit: 0" in msg ||
+            "resource_exhausted" in msg
+    }
+
+    private suspend fun generateFreeImage(
+        styledPrompt: String,
+        aspectPreset: ImageAspectPreset
+    ): Bitmap = withContext(Dispatchers.IO) {
+        val (width, height) = when (aspectPreset) {
+            ImageAspectPreset.SQUARE -> 768 to 768
+            ImageAspectPreset.PORTRAIT -> 768 to 1024
+            ImageAspectPreset.LANDSCAPE -> 1024 to 576
+        }
+        val encodedPrompt = URLEncoder.encode(styledPrompt.take(500), "UTF-8").replace("+", "%20")
+        val seed = Random.nextInt(1, 999_999)
+        val url = "https://image.pollinations.ai/prompt/$encodedPrompt?width=$width&height=$height&seed=$seed&nologo=true"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "MindSpaceAi-Android/1.0")
+            .get()
+            .build()
+
+        freeImageClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException(
+                    if (response.code == 429) {
+                        "Free image generator is busy right now. Please wait 30–45 seconds and try again."
+                    } else {
+                        "Free image generator returned HTTP ${response.code}. Please try again shortly."
+                    }
+                )
+            }
+            val bytes = response.body?.bytes()
+                ?: throw IllegalStateException("Free image generator returned empty data.")
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw IllegalStateException("Could not decode the generated image. Please try again.")
+        }
+    }
+
     suspend fun generateOrEditImage(
         prompt: String,
         style: String,
         aspectPreset: ImageAspectPreset,
         sourceBitmap: Bitmap? = null
     ): Bitmap {
+        val styledPrompt = if (style == "Default" || style.isBlank()) {
+            prompt.trim()
+        } else {
+            "${prompt.trim()}. Visual style: $style, high resolution, ultra-detailed."
+        }
         val config = generationConfig {
             responseModalities = listOf(ResponseModality.IMAGE)
             imageConfig = ImageConfig.builder()
@@ -458,27 +524,40 @@ class AiService {
             modelName = "gemini-nano-banana-2.1",
             generationConfig = config
         )
-        val styledPrompt = if (style == "Default" || style.isBlank()) {
-            prompt.trim()
-        } else {
-            "${prompt.trim()}. Visual style: $style, high resolution, ultra-detailed."
-        }
-        return withTimeout(IMAGE_TIMEOUT_MS) {
-            val response = if (sourceBitmap != null) {
-                imageModel.generateContent(
-                    content {
-                        image(sourceBitmap)
-                        text(styledPrompt)
-                    }
-                )
-            } else {
-                imageModel.generateContent(styledPrompt)
+        return try {
+            withTimeout(IMAGE_TIMEOUT_MS) {
+                val response = if (sourceBitmap != null) {
+                    imageModel.generateContent(
+                        content {
+                            image(sourceBitmap)
+                            text(styledPrompt)
+                        }
+                    )
+                } else {
+                    imageModel.generateContent(styledPrompt)
+                }
+                val imagePart = response.candidates.firstOrNull()
+                    ?.content?.parts?.filterIsInstance<ImagePart>()
+                    ?.firstOrNull()
+                imagePart?.image
+                    ?: throw IllegalStateException("No image was returned by the model.")
             }
-            val imagePart = response.candidates.firstOrNull()
-                ?.content?.parts?.filterIsInstance<ImagePart>()
-                ?.firstOrNull()
-            imagePart?.image
-                ?: throw IllegalStateException("No image was returned by the model.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isFreeTierQuotaError(e)) {
+                if (sourceBitmap == null) {
+                    Log.w(TAG, "Gemini image free-tier quota hit; switching to free Pollinations.ai image generator.", e)
+                    return withTimeout(IMAGE_TIMEOUT_MS) {
+                        generateFreeImage(styledPrompt, aspectPreset)
+                    }
+                } else {
+                    throw IllegalStateException(
+                        "Photo editing with Nano Banana 2.1 requires a paid Firebase Blaze plan. Tap Clear on the reference photo to generate free AI images from text."
+                    )
+                }
+            }
+            throw e
         }
     }
 
