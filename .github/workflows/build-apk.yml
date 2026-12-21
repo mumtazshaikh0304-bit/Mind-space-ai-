@@ -25,12 +25,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Configure pre-installed Android SDK
+      - name: Configure Android SDK and local.properties
+        id: sdk
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "Android SDK path: $SDK_ROOT"
+          echo "sdk.dir=$SDK_ROOT" > local.properties
 
           SDKMANAGER=""
           for candidate in \
@@ -44,12 +45,10 @@ jobs:
           done
 
           if [ -n "$SDKMANAGER" ]; then
-            echo "Found sdkmanager: $SDKMANAGER"
+            echo "Using sdkmanager: $SDKMANAGER"
             yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" || \
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37" || true
-          else
-            echo "sdkmanager not found; relying on pre-installed SDK"
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" > /tmp/sdk.log 2>&1 || \
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37" >> /tmp/sdk.log 2>&1 || true
           fi
 
           mkdir -p "$SDK_ROOT/platforms"
@@ -58,15 +57,20 @@ jobs:
           elif [ -d "$SDK_ROOT/platforms/android-37" ] && [ ! -e "$SDK_ROOT/platforms/android-37.0" ]; then
             ln -s "$SDK_ROOT/platforms/android-37" "$SDK_ROOT/platforms/android-37.0"
           fi
-          ls -la "$SDK_ROOT/platforms" || true
 
-      - name: Prepare debug keystore
+          echo "### SDK Check" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SDK_ROOT: \`$SDK_ROOT\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Platforms: \`$(ls "$SDK_ROOT/platforms" 2>/dev/null | tr '\n' ' ')\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare debug keystore and .env
         run: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ] && tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null && keytool -list -keystore debug.keystore -storepass android > /dev/null 2>&1; then
-              echo "Decoded valid debug.keystore from debug.keystore.base64"
+              echo "Decoded valid debug.keystore"
             else
-              echo "Generating fallback debug.keystore"
               rm -f debug.keystore
               keytool -genkeypair -noprompt \
                 -keystore debug.keystore \
@@ -80,11 +84,47 @@ jobs:
             fi
           fi
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Ensure Gradle is available
+        run: |
+          GRADLE_BIN="./gradlew"
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+          fi
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ] || ! ./gradlew --version > /tmp/gradle-ver.log 2>&1; then
+            echo "Wrapper unavailable; downloading Gradle 9.3.1 directly"
+            curl -fsSL https://services.gradle.org/distributions/gradle-9.3.1-bin.zip -o /tmp/gradle-9.3.1.zip
+            unzip -q -o /tmp/gradle-9.3.1.zip -d /tmp/gradle-dist
+            GRADLE_BIN="/tmp/gradle-dist/gradle-9.3.1/bin/gradle"
+          fi
+          echo "GRADLE_BIN=$GRADLE_BIN" >> "$GITHUB_ENV"
+          "$GRADLE_BIN" --version
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        id: build
+        run: |
+          set -o pipefail
+          "$GRADLE_BIN" :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build.log
+
+      - name: Write build error summary on failure
+        if: failure()
+        run: |
+          echo "### Build Failed - Last 60 Log Lines" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ -f /tmp/build.log ]; then
+            tail -n 60 /tmp/build.log >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f /tmp/gradle-ver.log ]; then
+            tail -n 40 /tmp/gradle-ver.log >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f /tmp/sdk.log ]; then
+            tail -n 40 /tmp/sdk.log >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No build log captured." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "### Repo Check" >> "$GITHUB_STEP_SUMMARY"
+          echo "- gradlew exists: $(test -f gradlew && echo yes || echo no)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- gradle-wrapper.jar exists: $(test -f gradle/wrapper/gradle-wrapper.jar && echo yes || echo no)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- google-services.json exists: $(test -f app/google-services.json && echo yes || echo no)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- debug.keystore exists: $(test -f debug.keystore && echo yes || echo no)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Copy APK with clean filename
         run: |
