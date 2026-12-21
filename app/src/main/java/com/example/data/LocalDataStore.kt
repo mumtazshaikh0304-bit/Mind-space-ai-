@@ -254,6 +254,141 @@ class LocalDataStore(context: Context) {
         persistMemories(_memories.value.filterNot { it.id == memoryId })
     }
 
+    fun exportBackupJson(): String {
+        val root = JSONObject()
+        root.put("app", APP_BRAND_NAME)
+        root.put("version", 1)
+        root.put("exportedAt", System.currentTimeMillis())
+
+        val p = _profile.value
+        root.put("profile", JSONObject().apply {
+            put("displayName", p.displayName)
+            put("email", p.email)
+            put("bio", p.bio)
+            put("preferredLanguage", p.preferredLanguage)
+            put("preferredModel", p.preferredModel)
+            put("darkTheme", p.darkTheme)
+        })
+
+        val chatsArr = JSONArray()
+        _chats.value.forEach { c ->
+            val msgArr = JSONArray()
+            loadMessages(c.id).forEach { m ->
+                msgArr.put(JSONObject().apply {
+                    put("id", m.id)
+                    put("role", m.role)
+                    put("text", m.text)
+                    if (!m.modelUsed.isNullOrBlank()) put("modelUsed", m.modelUsed)
+                    put("showsCreatorPhoto", m.showsCreatorPhoto)
+                })
+            }
+            chatsArr.put(JSONObject().apply {
+                put("id", c.id)
+                put("title", c.title)
+                put("preview", c.preview)
+                put("modelMode", c.modelMode)
+                put("messageCount", c.messageCount)
+                put("messages", msgArr)
+            })
+        }
+        root.put("chats", chatsArr)
+
+        val memArr = JSONArray()
+        _memories.value.forEach { m ->
+            memArr.put(JSONObject().apply {
+                put("id", m.id)
+                put("content", m.content)
+                put("category", m.category)
+            })
+        }
+        root.put("memories", memArr)
+        return root.toString(2)
+    }
+
+    fun importBackupJson(raw: String): Result<String> {
+        return try {
+            val root = JSONObject(raw)
+            val pObj = root.optJSONObject("profile")
+            if (pObj != null) {
+                saveProfile(
+                    displayName = pObj.optString("displayName", _profile.value.displayName),
+                    email = pObj.optString("email", ""),
+                    bio = pObj.optString("bio", "Mind Space Ai Verified Member"),
+                    preferredLanguage = pObj.optString("preferredLanguage", "Auto"),
+                    preferredModel = pObj.optString("preferredModel", AiModelMode.HYDROGEN.id),
+                    darkTheme = pObj.optBoolean("darkTheme", false)
+                )
+            }
+
+            var restoredChats = 0
+            val chatsArr = root.optJSONArray("chats")
+            if (chatsArr != null) {
+                val newChats = mutableListOf<ChatSession>()
+                for (i in 0 until chatsArr.length()) {
+                    val o = chatsArr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "chat_${UUID.randomUUID().toString().take(8)}")
+                    newChats.add(
+                        ChatSession(
+                            id = id,
+                            userId = "local",
+                            title = o.optString("title", "Restored Chat"),
+                            preview = o.optString("preview", ""),
+                            modelMode = o.optString("modelMode", AiModelMode.HYDROGEN.id),
+                            messageCount = o.optLong("messageCount", 0L)
+                        )
+                    )
+                    val msgArr = o.optJSONArray("messages")
+                    if (msgArr != null) {
+                        val msgs = buildList {
+                            for (j in 0 until msgArr.length()) {
+                                val mo = msgArr.optJSONObject(j) ?: continue
+                                add(
+                                    ChatMessage(
+                                        id = mo.optString("id", "m_$j"),
+                                        userId = "local",
+                                        role = mo.optString("role", "user"),
+                                        text = mo.optString("text", ""),
+                                        modelUsed = mo.optString("modelUsed", "").ifBlank { null },
+                                        showsCreatorPhoto = mo.optBoolean("showsCreatorPhoto", false)
+                                    )
+                                )
+                            }
+                        }
+                        saveMessages(id, msgs)
+                    }
+                    restoredChats++
+                }
+                persistChats(newChats.take(50))
+            }
+
+            var restoredMemories = 0
+            val memArr = root.optJSONArray("memories")
+            if (memArr != null) {
+                val newMems = buildList {
+                    for (i in 0 until memArr.length()) {
+                        val o = memArr.optJSONObject(i) ?: continue
+                        val content = o.optString("content", "").trim()
+                        if (content.isNotEmpty()) {
+                            add(
+                                UserMemory(
+                                    id = o.optString("id", "mem_${UUID.randomUUID().toString().take(8)}"),
+                                    userId = "local",
+                                    content = content.take(300),
+                                    category = o.optString("category", "Preference")
+                                )
+                            )
+                            restoredMemories++
+                        }
+                    }
+                }
+                persistMemories(newMems.take(100))
+            }
+            Result.success("Restored $restoredChats chat(s) & $restoredMemories memor(y/ies)!")
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Invalid backup file: ${e.localizedMessage}"))
+        }
+    }
+
     companion object {
         private const val KEY_PROFILE = "profile_json"
         private const val KEY_CHATS = "chats_json"

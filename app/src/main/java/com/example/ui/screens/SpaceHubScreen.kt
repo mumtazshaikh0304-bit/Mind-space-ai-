@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.School
@@ -63,6 +64,7 @@ import com.example.ui.theme.AccentSky
 import com.example.ui.theme.AccentTeal
 import com.example.ui.theme.AccentViolet
 import com.example.ui.theme.MindSpaceTokens
+import com.example.ui.theme.VoiceEmeraldGlow
 
 private data class ModuleTile(
     val module: StudioModule,
@@ -80,6 +82,7 @@ fun SpaceHubScreen(
     onSelectModule: (StudioModule) -> Unit
 ) {
     val modules = listOf(
+        ModuleTile(StudioModule.LIVE_CAMERA, Icons.Rounded.PhotoCamera, VoiceEmeraldGlow),
         ModuleTile(StudioModule.IMAGE, Icons.Rounded.Image, AccentCyan),
         ModuleTile(StudioModule.CODING, Icons.Rounded.Code, AccentIndigo),
         ModuleTile(StudioModule.VIDEO, Icons.Rounded.VideoLibrary, AccentRose),

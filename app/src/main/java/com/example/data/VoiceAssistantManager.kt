@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -31,6 +33,9 @@ class VoiceAssistantManager(context: Context) {
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingTtsDone: (() -> Unit)? = null
+
     init {
         try {
             textToSpeech = TextToSpeech(appContext) { status ->
@@ -43,10 +48,16 @@ class VoiceAssistantManager(context: Context) {
                         }
                         override fun onDone(utteranceId: String?) {
                             _isSpeaking.value = false
+                            val cb = pendingTtsDone
+                            pendingTtsDone = null
+                            if (cb != null) mainHandler.post { cb() }
                         }
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             _isSpeaking.value = false
+                            val cb = pendingTtsDone
+                            pendingTtsDone = null
+                            if (cb != null) mainHandler.post { cb() }
                         }
                     })
                 }
@@ -150,8 +161,17 @@ class VoiceAssistantManager(context: Context) {
         }
     }
 
-    fun speak(text: String, pitch: Float = 1.0f, rate: Float = 1.0f, language: String = "Auto") {
-        if (!ttsReady || text.isBlank()) return
+    fun speak(
+        text: String,
+        pitch: Float = 1.0f,
+        rate: Float = 1.0f,
+        language: String = "Auto",
+        onDone: (() -> Unit)? = null
+    ) {
+        if (!ttsReady || text.isBlank()) {
+            onDone?.invoke()
+            return
+        }
         val cleanText = text
             .replace(Regex("```[\\s\\S]*?```"), "Code block omitted.")
             .replace(Regex("[#*_`>]"), "")
@@ -161,6 +181,7 @@ class VoiceAssistantManager(context: Context) {
             "Sindhi" -> Locale("sd", "PK")
             else -> Locale.US
         }
+        pendingTtsDone = onDone
         try {
             val result = textToSpeech?.setLanguage(targetLocale)
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -171,10 +192,14 @@ class VoiceAssistantManager(context: Context) {
             textToSpeech?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "mindspace_tts_${System.currentTimeMillis()}")
         } catch (_: Exception) {
             _isSpeaking.value = false
+            val cb = pendingTtsDone
+            pendingTtsDone = null
+            cb?.invoke()
         }
     }
 
     fun stopSpeaking() {
+        pendingTtsDone = null
         try {
             textToSpeech?.stop()
         } catch (_: Exception) {

@@ -17,6 +17,7 @@ import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -78,6 +79,18 @@ data class StreamOutcome(
     val text: String,
     val modelUsed: String,
     val showsCreatorPhoto: Boolean
+)
+
+data class GroundedSource(
+    val title: String,
+    val url: String
+)
+
+data class ResearchResult(
+    val text: String,
+    val sources: List<GroundedSource>,
+    val searchQueries: List<String>,
+    val grounded: Boolean
 )
 
 class AiService {
@@ -411,6 +424,7 @@ class AiService {
         modelMode: AiModelMode = AiModelMode.HYDROGEN,
         systemPrompt: String? = null,
         attachedImage: Bitmap? = null,
+        attachedImages: List<Bitmap> = emptyList(),
         onChunk: (partialText: String) -> Unit
     ): String {
         val sysContent = systemPrompt?.let { content("system") { text(it) } }
@@ -424,6 +438,7 @@ class AiService {
 
         val payload = content("user") {
             if (attachedImage != null) image(attachedImage)
+            attachedImages.forEach { bmp -> image(bmp) }
             text(prompt)
         }
 
@@ -449,22 +464,171 @@ class AiService {
         }
     }
 
+    suspend fun runGroundedResearch(
+        prompt: String,
+        systemPrompt: String,
+        onChunk: (partialText: String) -> Unit
+    ): ResearchResult {
+        return try {
+            val sysContent = content("system") { text(systemPrompt) }
+            val searchModel = Firebase.ai.generativeModel(
+                modelName = "gemini-3.8-flash",
+                tools = listOf(Tool.googleSearch()),
+                generationConfig = generationConfig {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = ThinkingLevel.LOW
+                    }
+                },
+                systemInstruction = sysContent
+            )
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val response = searchModel.generateContent(prompt)
+                val text = response.text?.trim().orEmpty()
+                if (text.isBlank()) {
+                    throw IllegalStateException("Empty grounded response.")
+                }
+                val grounding = response.candidates.firstOrNull()?.groundingMetadata
+                val sources = grounding?.groundingChunks
+                    ?.mapNotNull { chunk ->
+                        val web = chunk.web
+                        val uri = web?.uri
+                        if (!uri.isNullOrBlank()) {
+                            GroundedSource(
+                                title = web.title?.takeIf { it.isNotBlank() } ?: uri,
+                                url = uri
+                            )
+                        } else null
+                    }
+                    ?.distinctBy { it.url }
+                    .orEmpty()
+                val queries = grounding?.webSearchQueries.orEmpty()
+                if (sources.isNotEmpty()) {
+                    onChunk(text)
+                    ResearchResult(
+                        text = text,
+                        sources = sources,
+                        searchQueries = queries,
+                        grounded = true
+                    )
+                } else {
+                    throw IllegalStateException("No grounding sources returned.")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Google Search grounding unavailable; using free public web search fallback.", e)
+            val cleanQuery = prompt
+                .substringAfter("Query/URL/Article:", prompt)
+                .trim()
+                .take(180)
+            val (freeSources, freeContext) = fetchFreeWebSearch(cleanQuery)
+            val enrichedPrompt = if (freeContext.isNotBlank()) {
+                "$prompt\n\nLive Web Search Results (use & reference accurately):\n$freeContext"
+            } else {
+                prompt
+            }
+            val fallbackText = streamSinglePrompt(
+                prompt = enrichedPrompt,
+                modelMode = AiModelMode.REASONING,
+                systemPrompt = systemPrompt,
+                onChunk = onChunk
+            )
+            ResearchResult(
+                text = fallbackText,
+                sources = freeSources,
+                searchQueries = if (cleanQuery.isNotBlank()) listOf(cleanQuery) else emptyList(),
+                grounded = freeSources.isNotEmpty()
+            )
+        }
+    }
+
+    private suspend fun fetchFreeWebSearch(rawQuery: String): Pair<List<GroundedSource>, String> =
+        withContext(Dispatchers.IO) {
+            val query = rawQuery.trim()
+            if (query.isBlank()) return@withContext emptyList<GroundedSource>() to ""
+            val sources = mutableListOf<GroundedSource>()
+            val contextLines = mutableListOf<String>()
+            val encoded = URLEncoder.encode(query, "UTF-8")
+
+            // 1. DuckDuckGo Instant Answer API (free, keyless)
+            try {
+                val req = Request.Builder()
+                    .url("https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1")
+                    .header("User-Agent", "MindSpaceAi-Android/1.0")
+                    .get()
+                    .build()
+                freeImageClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val body = res.body?.string().orEmpty()
+                        val json = JSONObject(body)
+                        val abstractText = json.optString("AbstractText", "").trim()
+                        val abstractUrl = json.optString("AbstractURL", "").trim()
+                        val heading = json.optString("Heading", query).trim()
+                        if (abstractText.isNotBlank() && abstractUrl.isNotBlank()) {
+                            sources.add(GroundedSource(heading.ifBlank { "DuckDuckGo" }, abstractUrl))
+                            contextLines.add("- $heading: $abstractText ($abstractUrl)")
+                        }
+                        val related = json.optJSONArray("RelatedTopics")
+                        if (related != null) {
+                            for (i in 0 until minOf(related.length(), 4)) {
+                                val item = related.optJSONObject(i) ?: continue
+                                val txt = item.optString("Text", "").trim()
+                                val url = item.optString("FirstURL", "").trim()
+                                if (txt.isNotBlank() && url.isNotBlank()) {
+                                    sources.add(GroundedSource(txt.take(36), url))
+                                    contextLines.add("- $txt ($url)")
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore and continue to Wikipedia search
+            }
+
+            // 2. Wikipedia Search REST API (free, keyless, reliable globally)
+            try {
+                val req = Request.Builder()
+                    .url("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=4&srsearch=$encoded")
+                    .header("User-Agent", "MindSpaceAi-Android/1.0")
+                    .get()
+                    .build()
+                freeImageClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val body = res.body?.string().orEmpty()
+                        val arr = JSONObject(body).optJSONObject("query")?.optJSONArray("search")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                val title = item.optString("title", "").trim()
+                                val rawSnippet = item.optString("snippet", "")
+                                    .replace(Regex("<[^>]*>"), "")
+                                    .replace("&quot;", "\"")
+                                    .replace("&amp;", "&")
+                                    .trim()
+                                if (title.isNotBlank()) {
+                                    val wikiUrl = "https://en.wikipedia.org/wiki/${URLEncoder.encode(title.replace(" ", "_"), "UTF-8")}"
+                                    sources.add(GroundedSource("$title (Wikipedia)", wikiUrl))
+                                    contextLines.add("- $title: $rawSnippet ($wikiUrl)")
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Return whatever we gathered
+            }
+
+            sources.distinctBy { it.url }.take(6) to contextLines.take(8).joinToString("\n")
+        }
+
     private val freeImageClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
-    }
-
-    private fun isFreeTierQuotaError(e: Exception): Boolean {
-        if (e is QuotaExceededException) return true
-        val msg = e.message.orEmpty().lowercase()
-        return "quota exceeded" in msg ||
-            "free_tier" in msg ||
-            "free tier" in msg ||
-            "limit: 0" in msg ||
-            "resource_exhausted" in msg
     }
 
     private suspend fun generateFreeImage(
@@ -502,62 +666,18 @@ class AiService {
         }
     }
 
-    suspend fun generateOrEditImage(
+    suspend fun generateImage(
         prompt: String,
         style: String,
-        aspectPreset: ImageAspectPreset,
-        sourceBitmap: Bitmap? = null
+        aspectPreset: ImageAspectPreset
     ): Bitmap {
         val styledPrompt = if (style == "Default" || style.isBlank()) {
             prompt.trim()
         } else {
             "${prompt.trim()}. Visual style: $style, high resolution, ultra-detailed."
         }
-        val config = generationConfig {
-            responseModalities = listOf(ResponseModality.IMAGE)
-            imageConfig = ImageConfig.builder()
-                .setAspectRatio(aspectPreset.ratio)
-                .setImageSize(ImageSize.SIZE_1K)
-                .build()
-        }
-        val imageModel = Firebase.ai.generativeModel(
-            modelName = "gemini-nano-banana-2.1",
-            generationConfig = config
-        )
-        return try {
-            withTimeout(IMAGE_TIMEOUT_MS) {
-                val response = if (sourceBitmap != null) {
-                    imageModel.generateContent(
-                        content {
-                            image(sourceBitmap)
-                            text(styledPrompt)
-                        }
-                    )
-                } else {
-                    imageModel.generateContent(styledPrompt)
-                }
-                val imagePart = response.candidates.firstOrNull()
-                    ?.content?.parts?.filterIsInstance<ImagePart>()
-                    ?.firstOrNull()
-                imagePart?.image
-                    ?: throw IllegalStateException("No image was returned by the model.")
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (isFreeTierQuotaError(e)) {
-                if (sourceBitmap == null) {
-                    Log.w(TAG, "Gemini image free-tier quota hit; switching to free Pollinations.ai image generator.", e)
-                    return withTimeout(IMAGE_TIMEOUT_MS) {
-                        generateFreeImage(styledPrompt, aspectPreset)
-                    }
-                } else {
-                    throw IllegalStateException(
-                        "Photo editing with Nano Banana 2.1 requires a paid Firebase Blaze plan. Tap Clear on the reference photo to generate free AI images from text."
-                    )
-                }
-            }
-            throw e
+        return withTimeout(IMAGE_TIMEOUT_MS) {
+            generateFreeImage(styledPrompt, aspectPreset)
         }
     }
 

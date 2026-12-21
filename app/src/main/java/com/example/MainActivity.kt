@@ -84,6 +84,7 @@ import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CodingStudioScreen
 import com.example.ui.screens.DocsStudioScreen
 import com.example.ui.screens.ImageStudioScreen
+import com.example.ui.screens.LiveCameraScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ResearchStudioScreen
@@ -155,6 +156,9 @@ private fun MindSpaceApp() {
     val quizState by viewModel.quizState.collectAsStateWithLifecycle()
     val writingState by viewModel.writingState.collectAsStateWithLifecycle()
     val researchState by viewModel.researchState.collectAsStateWithLifecycle()
+    val researchSources by viewModel.researchSources.collectAsStateWithLifecycle()
+    val researchQueries by viewModel.researchQueries.collectAsStateWithLifecycle()
+    val liveCameraState by viewModel.liveCameraState.collectAsStateWithLifecycle()
     val docState by viewModel.docState.collectAsStateWithLifecycle()
     val chartState by viewModel.chartState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -400,6 +404,10 @@ private fun MindSpaceApp() {
                             selectedLanguage = selectedLanguage,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onOpenVoiceMode = { viewModel.selectTab(MainTab.VOICE) },
+                            onOpenLiveCamera = {
+                                viewModel.selectTab(MainTab.SPACE)
+                                viewModel.openModule(StudioModule.LIVE_CAMERA)
+                            },
                             onSelectModel = viewModel::setModelMode,
                             onSelectLanguage = viewModel::setLanguage,
                             onSendMessage = viewModel::sendChatMessage,
@@ -436,9 +444,19 @@ private fun MindSpaceApp() {
                                 onOpenDrawer = { scope.launch { drawerState.open() } },
                                 onSelectModule = { viewModel.openModule(it) }
                             )
+                            StudioModule.LIVE_CAMERA -> LiveCameraScreen(
+                                voiceManager = voiceManager,
+                                selectedLanguage = selectedLanguage,
+                                answerState = liveCameraState,
+                                voicePitch = voicePitch,
+                                voiceRate = voiceRate,
+                                onAskFrame = viewModel::askLiveCameraFrame,
+                                onClearAnswer = viewModel::clearLiveCameraAnswer,
+                                onBack = { viewModel.openModule(null) }
+                            )
                             StudioModule.IMAGE -> ImageStudioScreen(
                                 state = imageState,
-                                onGenerate = viewModel::generateOrEditImage,
+                                onGenerate = viewModel::generateImage,
                                 onBack = { viewModel.openModule(null) }
                             )
                             StudioModule.CODING -> CodingStudioScreen(
@@ -466,6 +484,8 @@ private fun MindSpaceApp() {
                             )
                             StudioModule.RESEARCH -> ResearchStudioScreen(
                                 state = researchState,
+                                sources = researchSources,
+                                searchQueries = researchQueries,
                                 onRun = viewModel::runResearchStudio,
                                 onBack = { viewModel.openModule(null) }
                             )
@@ -490,6 +510,8 @@ private fun MindSpaceApp() {
                                 darkTheme = darkTheme,
                                 onSaveProfile = viewModel::saveFullProfile,
                                 onToggleTheme = viewModel::setDarkTheme,
+                                onExportBackup = viewModel::exportBackupJson,
+                                onImportBackup = viewModel::importBackupJson,
                                 onBack = { viewModel.openModule(null) }
                             )
                         }

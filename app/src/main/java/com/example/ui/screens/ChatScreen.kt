@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -95,6 +96,7 @@ fun ChatScreen(
     selectedLanguage: String,
     onOpenDrawer: () -> Unit,
     onOpenVoiceMode: () -> Unit,
+    onOpenLiveCamera: (() -> Unit)? = null,
     onSelectModel: (AiModelMode) -> Unit,
     onSelectLanguage: (String) -> Unit,
     onSendMessage: (String, Bitmap?, String?, String?) -> Unit,
@@ -649,6 +651,18 @@ fun ChatScreen(
                 }
 
                 if (inputText.isBlank() && attachedBitmap == null && attachedDocName == null) {
+                    if (onOpenLiveCamera != null) {
+                        IconButton(
+                            onClick = onOpenLiveCamera,
+                            modifier = Modifier.testTag("chat_live_camera_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = "Open Live Camera AI",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onOpenVoiceMode,
                         modifier = Modifier.testTag("chat_mic_button")

@@ -1,17 +1,22 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,19 +29,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,17 +59,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.FileShareUtils
+import com.example.data.GroundedSource
+import com.example.data.ImageExportFormat
+import com.example.data.PhotoFilterPreset
 import com.example.data.SUPPORTED_LANGUAGES
 import com.example.ui.ChartStudioState
 import com.example.ui.QuizStudioState
@@ -64,7 +85,9 @@ import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.BrandTeal
 import com.example.ui.theme.BrandTealBright
 import com.example.ui.theme.MindSpaceTokens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 // --- 3. VIDEO STUDIO ---
@@ -348,51 +371,152 @@ fun WritingStudioScreen(
     }
 }
 
-// --- 6. RESEARCH & SEARCH ASSISTANT ---
+// --- 6. RESEARCH & SEARCH ASSISTANT (With Live Web Search Grounding) ---
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResearchStudioScreen(
     state: StudioTextState,
+    sources: List<GroundedSource> = emptyList(),
+    searchQueries: List<String> = emptyList(),
     onRun: (String, String) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
     var mode by remember { mutableStateOf("Deep Research") }
     var query by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        StudioScaffoldHeader("Research & Search", "Structured briefings & article synthesis", onBack)
+        StudioScaffoldHeader("Research & Search", "Live web search, briefings & clickable sources", onBack)
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             StudioChipRow(
-                items = listOf("Deep Research", "Summarize Article", "Compare Topics", "Fact Breakdown"),
+                items = listOf("Deep Research", "Live News Search", "Summarize Article", "Compare Topics", "Fact Breakdown"),
                 selected = mode,
                 onSelect = { mode = it }
             )
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                label = { Text("Research question, topic, or pasted article text") },
+                label = { Text("Research question, latest topic, or article text") },
                 minLines = 3,
                 shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("research_query_input")
             )
-            Button(onClick = { onRun(mode, query) }, modifier = Modifier.fillMaxWidth()) {
-                Text("Run Research Briefing")
+            Button(
+                onClick = { onRun(mode, query) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("research_run_button")
+            ) {
+                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Search & Build Briefing")
             }
+
+            if (sources.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AccentEmerald.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, AccentEmerald.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = AccentEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Live Web Search • ${sources.size} Source${if (sources.size == 1) "" else "s"}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (searchQueries.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                searchQueries.distinct().take(4).forEach { sq ->
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surface
+                                    ) {
+                                        Text(
+                                            text = sq,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            sources.forEach { src ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier
+                                        .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(12.dp))
+                                        .clickable { FileShareUtils.openUrl(context, src.url) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = src.title.ifBlank { src.url }.take(28),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = "Open source link",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             StudioTextOutputCard(state = state, title = mode)
         }
     }
 }
 
-// --- 7. DOCUMENT & PHOTO ASSISTANT ---
+// --- 7. DOCUMENT & PHOTO ASSISTANT (PDF, DOCX, XLSX, PPTX & Images) ---
 
 @Composable
 fun DocsStudioScreen(
     state: StudioTextState,
-    onRun: (String, String, String, Bitmap?) -> Unit,
+    onRun: (String, String, String, Bitmap?, List<Bitmap>) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -402,15 +526,38 @@ fun DocsStudioScreen(
     var fileName by remember { mutableStateOf("No file attached yet") }
     var docText by remember { mutableStateOf("") }
     var photo by remember { mutableStateOf<Bitmap?>(null) }
+    var pdfPages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var pageCount by remember { mutableIntStateOf(0) }
     var question by remember { mutableStateOf("") }
+    var isParsing by remember { mutableStateOf(false) }
+
+    val docFormatBadge = remember(fileName, photo) {
+        val lower = fileName.lowercase()
+        when {
+            photo != null -> "IMAGE"
+            lower.endsWith(".pdf") -> "PDF"
+            lower.endsWith(".docx") -> "DOCX"
+            lower.endsWith(".xlsx") -> "XLSX"
+            lower.endsWith(".pptx") -> "PPTX"
+            lower.endsWith(".csv") -> "CSV"
+            lower.endsWith(".json") -> "JSON"
+            lower.endsWith(".txt") || lower.endsWith(".md") -> "TXT"
+            fileName == "No file attached yet" -> ""
+            else -> "FILE"
+        }
+    }
 
     val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val (name, preview) = FileShareUtils.readDocumentPreview(context, uri)
-                fileName = name
-                docText = preview
+                isParsing = true
+                val parsed = FileShareUtils.parseDocument(context, uri)
+                fileName = parsed.fileName
+                docText = parsed.extractedText
+                pdfPages = parsed.previewPages
+                pageCount = parsed.pageCount
                 photo = null
+                isParsing = false
             }
         }
     }
@@ -420,12 +567,14 @@ fun DocsStudioScreen(
                 photo = FileShareUtils.decodeScaledBitmap(context, uri)
                 fileName = "Selected photo"
                 docText = ""
+                pdfPages = emptyList()
+                pageCount = 0
             }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        StudioScaffoldHeader("Document & Photo AI", "Upload files or photos and ask questions", onBack)
+        StudioScaffoldHeader("Document & Photo AI", "PDF, Word, Excel, PowerPoint & Photos", onBack)
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -433,7 +582,7 @@ fun DocsStudioScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = { docPicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("docs_pick_file_button")
                 ) {
                     Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -441,7 +590,7 @@ fun DocsStudioScreen(
                 }
                 OutlinedButton(
                     onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("docs_pick_photo_button")
                 ) {
                     Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -454,11 +603,67 @@ fun DocsStudioScreen(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "Source: $fileName",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isParsing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                        if (docFormatBadge.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = docFormatBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isParsing) "Reading document..." else fileName,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (pdfPages.isNotEmpty()) {
+                        Text(
+                            text = "Rendered ${pdfPages.size} of $pageCount PDF page(s) for AI Vision reading",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pdfPages.forEachIndexed { idx, bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "PDF page ${idx + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 64.dp, height = 84.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(8.dp))
+                                )
+                            }
+                        }
+                    } else if (docText.isNotBlank() && docFormatBadge != "IMAGE") {
+                        Text(
+                            text = "Extracted ${docText.length} characters ready for analysis",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             OutlinedTextField(
@@ -471,8 +676,9 @@ fun DocsStudioScreen(
             )
 
             Button(
-                onClick = { onRun(fileName, docText, question, photo) },
-                modifier = Modifier.fillMaxWidth()
+                onClick = { onRun(fileName, docText, question, photo, pdfPages) },
+                enabled = !isParsing,
+                modifier = Modifier.fillMaxWidth().testTag("docs_analyze_button")
             ) {
                 Text("Analyze with AI")
             }
@@ -482,7 +688,7 @@ fun DocsStudioScreen(
     }
 }
 
-// --- 8. SMART TOOLS (Calculator + AI Data Chart Visualizer) ---
+// --- 8. SMART TOOLS (AI Charts + Calculator + Free Photo/Image & Text Converter) ---
 
 @Composable
 fun ToolsStudioScreen(
@@ -497,169 +703,415 @@ fun ToolsStudioScreen(
     var chartPrompt by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        StudioScaffoldHeader("Smart Tools", "Calculator & AI Data Chart Visualizer", onBack)
+        StudioScaffoldHeader("Smart Tools", "Charts, Converter, Photo Editor & Calculator", onBack)
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             StudioChipRow(
-                items = listOf("AI Charts", "Calculator"),
+                items = listOf("AI Charts", "Converter", "Calculator"),
                 selected = tab,
                 onSelect = { tab = it }
             )
 
-            if (tab == "Calculator") {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(22.dp))
-                ) {
-                    Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = expr.ifBlank { "0" },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.End
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = calcResult,
-                            style = MaterialTheme.typography.displayMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                val rows = listOf(
-                    listOf("C", "(", ")", "÷"),
-                    listOf("7", "8", "9", "×"),
-                    listOf("4", "5", "6", "-"),
-                    listOf("1", "2", "3", "+"),
-                    listOf("0", ".", "⌫", "=")
-                )
-                rows.forEach { row ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            when (tab) {
+                "Converter" -> ConverterToolSection()
+                "Calculator" -> {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(22.dp))
                     ) {
-                        row.forEach { key ->
-                            val isOp = key in listOf("÷", "×", "-", "+", "=")
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (key == "=") MaterialTheme.colorScheme.primary
-                                else if (isOp) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surface,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(58.dp)
-                                    .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        when (key) {
-                                            "C" -> {
-                                                expr = ""
-                                                calcResult = "0"
+                        Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = expr.ifBlank { "0" },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.End
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = calcResult,
+                                style = MaterialTheme.typography.displayMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    val rows = listOf(
+                        listOf("C", "(", ")", "÷"),
+                        listOf("7", "8", "9", "×"),
+                        listOf("4", "5", "6", "-"),
+                        listOf("1", "2", "3", "+"),
+                        listOf("0", ".", "⌫", "=")
+                    )
+                    rows.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            row.forEach { key ->
+                                val isOp = key in listOf("÷", "×", "-", "+", "=")
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (key == "=") MaterialTheme.colorScheme.primary
+                                    else if (isOp) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(58.dp)
+                                        .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            when (key) {
+                                                "C" -> {
+                                                    expr = ""
+                                                    calcResult = "0"
+                                                }
+                                                "⌫" -> expr = expr.dropLast(1)
+                                                "=" -> calcResult = evalSimpleExpression(expr)
+                                                else -> expr += key
                                             }
-                                            "⌫" -> expr = expr.dropLast(1)
-                                            "=" -> calcResult = evalSimpleExpression(expr)
-                                            else -> expr += key
                                         }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = key,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = if (key == "=") MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.onSurface
+                                        )
                                     }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = key,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = if (key == "=") MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
                                 }
                             }
                         }
                     }
                 }
-            } else {
-                OutlinedTextField(
-                    value = chartPrompt,
-                    onValueChange = { chartPrompt = it },
-                    label = { Text("Describe data to visualize") },
-                    placeholder = { Text("Monthly revenue Q1: Jan 12k, Feb 18k, Mar 24k, Apr 21k") },
-                    minLines = 3,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(onClick = { onGenerateChart(chartPrompt) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Generate Chart")
-                }
-
-                when (chartState) {
-                    ChartStudioState.Idle -> {}
-                    ChartStudioState.Loading -> {
-                        Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
+                else -> {
+                    OutlinedTextField(
+                        value = chartPrompt,
+                        onValueChange = { chartPrompt = it },
+                        label = { Text("Describe data to visualize") },
+                        placeholder = { Text("Monthly revenue Q1: Jan 12k, Feb 18k, Mar 24k, Apr 21k") },
+                        minLines = 3,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(onClick = { onGenerateChart(chartPrompt) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Generate Chart")
                     }
-                    is ChartStudioState.Error -> Text(chartState.message, color = MaterialTheme.colorScheme.error)
-                    is ChartStudioState.Success -> {
-                        val chart = chartState.chart
-                        val maxVal = chart.values.maxOfOrNull { abs(it) }?.coerceAtLeast(1.0) ?: 1.0
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(22.dp))
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(chart.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                if (chart.summary.isNotBlank()) {
-                                    Text(
-                                        chart.summary,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Canvas(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(190.dp)
-                                        .padding(top = 8.dp)
-                                ) {
-                                    val count = chart.values.size.coerceAtLeast(1)
-                                    val slot = size.width / count
-                                    val barW = slot * 0.56f
-                                    chart.values.forEachIndexed { idx, v ->
-                                        val h = ((abs(v) / maxVal) * (size.height * 0.85f)).toFloat()
-                                        val left = idx * slot + (slot - barW) / 2f
-                                        drawRoundRect(
-                                            brush = Brush.verticalGradient(listOf(BrandTealBright, BrandTeal)),
-                                            topLeft = Offset(left, size.height - h),
-                                            size = Size(barW, h),
-                                            cornerRadius = CornerRadius(12f, 12f)
+
+                    when (chartState) {
+                        ChartStudioState.Idle -> {}
+                        ChartStudioState.Loading -> {
+                            Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                        is ChartStudioState.Error -> Text(chartState.message, color = MaterialTheme.colorScheme.error)
+                        is ChartStudioState.Success -> {
+                            val chart = chartState.chart
+                            val maxVal = chart.values.maxOfOrNull { abs(it) }?.coerceAtLeast(1.0) ?: 1.0
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(22.dp))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(chart.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    if (chart.summary.isNotBlank()) {
+                                        Text(
+                                            chart.summary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    chart.labels.forEachIndexed { i, lbl ->
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(
-                                                text = lbl.take(8),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = "${chart.values.getOrNull(i)?.let { if (it % 1.0 == 0.0) it.toInt().toString() else String.format("%.1f", it) }.orEmpty()}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold
+                                    Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .padding(top = 8.dp)
+                                    ) {
+                                        val count = chart.values.size.coerceAtLeast(1)
+                                        val slot = size.width / count
+                                        val barW = slot * 0.56f
+                                        chart.values.forEachIndexed { idx, v ->
+                                            val h = ((abs(v) / maxVal) * (size.height * 0.85f)).toFloat()
+                                            val left = idx * slot + (slot - barW) / 2f
+                                            drawRoundRect(
+                                                brush = Brush.verticalGradient(listOf(BrandTealBright, BrandTeal)),
+                                                topLeft = Offset(left, size.height - h),
+                                                size = Size(barW, h),
+                                                cornerRadius = CornerRadius(12f, 12f)
                                             )
                                         }
                                     }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        chart.labels.forEachIndexed { i, lbl ->
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    text = lbl.take(8),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = chart.values.getOrNull(i)?.let { if (it % 1.0 == 0.0) it.toInt().toString() else String.format("%.1f", it) }.orEmpty(),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConverterToolSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // --- Free On-Device Image Converter & Quick Photo Editor ---
+    var sourcePhoto by remember { mutableStateOf<Bitmap?>(null) }
+    var exportFormat by remember { mutableStateOf(ImageExportFormat.JPEG) }
+    var filterPreset by remember { mutableStateOf(PhotoFilterPreset.NONE) }
+    var resizeChoice by remember { mutableStateOf("Original") }
+    var rotationDegrees by remember { mutableIntStateOf(0) }
+    var quality by remember { mutableFloatStateOf(90f) }
+
+    val maxDim = when (resizeChoice) {
+        "1024px" -> 1024
+        "512px" -> 512
+        else -> null
+    }
+
+    val previewBitmap = remember(sourcePhoto, filterPreset, rotationDegrees, maxDim) {
+        sourcePhoto?.let { FileShareUtils.applyPhotoTransform(it, filterPreset, rotationDegrees, maxDim) }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                sourcePhoto = FileShareUtils.decodeScaledBitmap(context, uri, maxDim = 1600)
+                rotationDegrees = 0
+                filterPreset = PhotoFilterPreset.NONE
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(20.dp))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Image Converter & Photo Studio (Free Offline)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    modifier = Modifier.weight(1f).testTag("converter_pick_photo_button")
+                ) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (sourcePhoto == null) "Pick Photo" else "Change")
+                }
+                OutlinedButton(
+                    onClick = { rotationDegrees = (rotationDegrees + 90) % 360 },
+                    enabled = sourcePhoto != null
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = "Rotate 90 degrees", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("90°")
+                }
+            }
+
+            if (previewBitmap != null) {
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = "Edited photo preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                )
+                Text(
+                    text = "Size: ${previewBitmap.width}×${previewBitmap.height}px • Angle: ${rotationDegrees}°",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text("Format", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            StudioChipRow(
+                items = ImageExportFormat.entries.map { it.label },
+                selected = exportFormat.label,
+                onSelect = { lbl -> exportFormat = ImageExportFormat.entries.first { it.label == lbl } }
+            )
+
+            Text("Filter", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            StudioChipRow(
+                items = PhotoFilterPreset.entries.map { it.label },
+                selected = filterPreset.label,
+                onSelect = { lbl -> filterPreset = PhotoFilterPreset.entries.first { it.label == lbl } }
+            )
+
+            Text("Resize", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            StudioChipRow(
+                items = listOf("Original", "1024px", "512px"),
+                selected = resizeChoice,
+                onSelect = { resizeChoice = it }
+            )
+
+            if (exportFormat != ImageExportFormat.PNG) {
+                Column {
+                    Text(
+                        text = "Quality: ${quality.toInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = quality,
+                        onValueChange = { quality = it },
+                        valueRange = 20f..100f
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    val bmp = previewBitmap ?: return@Button
+                    scope.launch {
+                        val res = FileShareUtils.saveBitmapToGallery(
+                            context = context,
+                            bitmap = bmp,
+                            displayName = "mindspace_edit",
+                            format = exportFormat,
+                            quality = quality.toInt()
+                        )
+                        Toast.makeText(
+                            context,
+                            if (res.isSuccess) "Saved ${exportFormat.label} to Pictures/MindSpaceAi" else "Save failed",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                enabled = previewBitmap != null,
+                modifier = Modifier.fillMaxWidth().testTag("converter_save_image_button")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Save ${exportFormat.label} to Gallery")
+            }
+        }
+    }
+
+    // --- Free Text / Data Format Converter ---
+    var textMode by remember { mutableStateOf("CSV → JSON") }
+    var textInput by remember { mutableStateOf("") }
+    var textOutput by remember { mutableStateOf("") }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(20.dp))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Text & Data Format Converter",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            StudioChipRow(
+                items = listOf("CSV → JSON", "Markdown → HTML", "JSON Pretty", "UPPERCASE", "lowercase", "Title Case"),
+                selected = textMode,
+                onSelect = { textMode = it }
+            )
+            OutlinedTextField(
+                value = textInput,
+                onValueChange = { textInput = it },
+                label = { Text("Paste text, CSV, JSON, or Markdown") },
+                minLines = 3,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                onClick = { textOutput = FileShareUtils.convertTextFormat(textInput, textMode) },
+                enabled = textInput.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().testTag("converter_run_text_button")
+            ) {
+                Text("Convert Now")
+            }
+
+            if (textOutput.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = textOutput, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { FileShareUtils.copyToClipboard(context, textMode, textOutput) }) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy converted text", modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { FileShareUtils.shareText(context, textMode, textOutput) }) {
+                                Icon(Icons.Rounded.Share, contentDescription = "Share converted text", modifier = Modifier.size(18.dp))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val (ext, mime) = when (textMode) {
+                                        "CSV → JSON", "JSON Pretty" -> "json" to "application/json"
+                                        "Markdown → HTML" -> "html" to "text/html"
+                                        else -> "txt" to "text/plain"
+                                    }
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            FileShareUtils.saveTextToDownloads(
+                                                context = context,
+                                                fileName = "converted_${System.currentTimeMillis()}.$ext",
+                                                mimeType = mime,
+                                                content = textOutput
+                                            )
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            res.getOrElse { "Save failed" },
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save to Downloads")
                             }
                         }
                     }

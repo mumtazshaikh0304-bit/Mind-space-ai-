@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,14 +23,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -36,15 +44,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AiModelMode
+import com.example.data.FileShareUtils
 import com.example.data.MEMORY_CATEGORIES
+import com.example.data.ReleaseCheckResult
 import com.example.data.SUPPORTED_LANGUAGES
 import com.example.data.UserMemory
 import com.example.data.UserProfile
@@ -52,6 +64,7 @@ import com.example.ui.components.CreatorIdentityCard
 import com.example.ui.components.VerifiedBlueTick
 import com.example.ui.theme.BrandTeal
 import com.example.ui.theme.MindSpaceTokens
+import kotlinx.coroutines.launch
 
 @Composable
 fun MemoryScreen(
@@ -184,15 +197,36 @@ fun ProfileScreen(
     darkTheme: Boolean,
     onSaveProfile: (String, String, String, String, AiModelMode, Boolean) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
+    onExportBackup: (() -> String)? = null,
+    onImportBackup: ((String) -> Result<String>)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var displayName by remember(profile.displayName) { mutableStateOf(profile.displayName) }
     var email by remember(profile.email) { mutableStateOf(profile.email) }
     var bio by remember(profile.bio) { mutableStateOf(profile.bio) }
     var language by remember(profile.preferredLanguage) { mutableStateOf(profile.preferredLanguage) }
     var model by remember(profile.preferredModel) { mutableStateOf(AiModelMode.fromId(profile.preferredModel)) }
+
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var latestRelease by remember { mutableStateOf<ReleaseCheckResult?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+
+    val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && onImportBackup != null) {
+            scope.launch {
+                val read = FileShareUtils.readTextFromUri(context, uri)
+                val msg = read.fold(
+                    onSuccess = { json -> onImportBackup(json).getOrElse { it.localizedMessage ?: "Restore failed" } },
+                    onFailure = { it.localizedMessage ?: "Could not read file" }
+                )
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -360,6 +394,135 @@ fun ProfileScreen(
                         Icon(Icons.Rounded.Save, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Save Verified Profile")
+                    }
+                }
+            }
+
+            // Portable Backup & Restore (no login required!)
+            if (onExportBackup != null && onImportBackup != null) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(22.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Backup & Restore (No Login Needed)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Save all chats, memories, and profile as a JSON file in Downloads so you can restore them on any phone or after reinstalling.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val json = onExportBackup()
+                                        val res = FileShareUtils.saveTextToDownloads(
+                                            context = context,
+                                            fileName = "MindSpaceAi_Backup_${System.currentTimeMillis()}.json",
+                                            mimeType = "application/json",
+                                            content = json
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            res.map { "Saved: $it" }.getOrElse { "Backup failed: ${it.localizedMessage}" },
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).testTag("export_backup_button")
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Export")
+                            }
+                            OutlinedButton(
+                                onClick = { restorePicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                                modifier = Modifier.weight(1f).testTag("import_backup_button")
+                            ) {
+                                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Restore")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // In-App GitHub Release Update Checker
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(22.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("App Updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Check GitHub Releases for the newest Mind Space Ai APK.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                checkingUpdate = true
+                                updateError = null
+                                val res = FileShareUtils.fetchLatestReleaseInfo()
+                                res.onSuccess { latestRelease = it }
+                                    .onFailure { updateError = it.localizedMessage ?: "Unable to check updates." }
+                                checkingUpdate = false
+                            }
+                        },
+                        enabled = !checkingUpdate,
+                        modifier = Modifier.fillMaxWidth().testTag("check_updates_button")
+                    ) {
+                        if (checkingUpdate) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (checkingUpdate) "Checking..." else "Check for Latest APK")
+                    }
+                    latestRelease?.let { rel ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Latest Release: ${rel.tagName}" + if (rel.publishedAt.isNotBlank()) " • ${rel.publishedAt}" else "",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Button(
+                                    onClick = { FileShareUtils.openUrl(context, rel.downloadUrl) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Download Latest APK")
+                                }
+                            }
+                        }
+                    }
+                    updateError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }

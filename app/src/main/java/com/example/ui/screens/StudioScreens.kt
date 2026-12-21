@@ -1,13 +1,9 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
-import android.graphics.Bitmap
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,11 +25,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
@@ -246,12 +242,12 @@ fun StudioTextOutputCard(
     }
 }
 
-// --- 1. IMAGE STUDIO (Real gemini-nano-banana-2.1) ---
+// --- 1. IMAGE STUDIO (100% Free AI Text-to-Image) ---
 
 @Composable
 fun ImageStudioScreen(
     state: ImageStudioState,
-    onGenerate: (String, String, ImageAspectPreset, Bitmap?) -> Unit,
+    onGenerate: (String, String, ImageAspectPreset) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -261,20 +257,13 @@ fun ImageStudioScreen(
     var prompt by remember { mutableStateOf("") }
     var style by remember { mutableStateOf("Photorealistic") }
     var aspect by remember { mutableStateOf(ImageAspectPreset.SQUARE) }
-    var sourcePhoto by remember { mutableStateOf<Bitmap?>(null) }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch { sourcePhoto = FileShareUtils.decodeScaledBitmap(context, uri) }
-        }
-    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        StudioScaffoldHeader("Image Studio", "Free AI images • Edit with Nano Banana 2.1", onBack)
+        StudioScaffoldHeader("Image Studio", "Free AI text-to-image generator", onBack)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -285,7 +274,7 @@ fun ImageStudioScreen(
             OutlinedTextField(
                 value = prompt,
                 onValueChange = { prompt = it },
-                label = { Text("Describe your image or edit instruction") },
+                label = { Text("Describe the image you want to generate") },
                 placeholder = { Text("Futuristic glass city over turquoise ocean at sunset...") },
                 minLines = 3,
                 shape = RoundedCornerShape(18.dp),
@@ -295,7 +284,7 @@ fun ImageStudioScreen(
             )
 
             StudioChipRow(
-                items = listOf("Photorealistic", "3D Render", "Anime", "Cyberpunk", "Minimal Logo", "Oil Painting", "Remove Background"),
+                items = listOf("Photorealistic", "3D Render", "Anime", "Cyberpunk", "Minimal Logo", "Oil Painting"),
                 selected = style,
                 onSelect = { style = it }
             )
@@ -306,58 +295,16 @@ fun ImageStudioScreen(
                 onSelect = { lbl -> aspect = ImageAspectPreset.entries.first { it.label == lbl } }
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Button(
+                onClick = { onGenerate(prompt, style, aspect) },
+                enabled = state !is ImageStudioState.Loading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("generate_image_button")
             ) {
-                OutlinedButton(
-                    onClick = {
-                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (sourcePhoto == null) "Reference Photo" else "Photo Ready")
-                }
-                Button(
-                    onClick = { onGenerate(prompt, style, aspect, sourcePhoto) },
-                    enabled = state !is ImageStudioState.Loading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("generate_image_button")
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Generate")
-                }
-            }
-
-            if (sourcePhoto != null) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Image(
-                                bitmap = sourcePhoto!!.asImageBitmap(),
-                                contentDescription = "Source photo",
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(10.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                            Text("Editing / remixing selected photo", style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(onClick = { sourcePhoto = null }) { Text("Clear") }
-                    }
-                }
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Generate Free Image")
             }
 
             when (state) {
@@ -372,7 +319,7 @@ fun ImageStudioScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(24.dp)) {
                             Text(
-                                "Your high-resolution generated image will appear here.",
+                                "Your generated AI image will appear here.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -394,7 +341,7 @@ fun ImageStudioScreen(
                         ) {
                             CircularProgressIndicator()
                             Spacer(modifier = Modifier.height(12.dp))
-                            Text("Generating image (may take 30-60s)...", style = MaterialTheme.typography.bodyMedium)
+                            Text("Generating free AI image (may take 30-60s)...", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -465,10 +412,20 @@ fun CodingStudioScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var language by remember { mutableStateOf("HTML/CSS/JS") }
     var mode by remember { mutableStateOf("Generate") }
     var prompt by remember { mutableStateOf("") }
     var showPreview by remember { mutableStateOf(false) }
+
+    val rawCodeOutput = remember(state) {
+        when (state) {
+            is StudioTextState.Success -> state.text
+            is StudioTextState.Streaming -> state.text
+            else -> ""
+        }
+    }
 
     val extractedHtml = remember(state) {
         val raw = when (state) {
@@ -533,6 +490,28 @@ fun CodingStudioScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(if (showPreview) "Code" else "Preview")
                     }
+                }
+            }
+
+            if (rawCodeOutput.isNotBlank() && state is StudioTextState.Success) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val res = FileShareUtils.saveCodeProjectZip(context, rawCodeOutput)
+                            Toast.makeText(
+                                context,
+                                res.getOrElse { "ZIP export failed: ${it.localizedMessage}" },
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("coding_export_zip_button")
+                ) {
+                    Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Export ZIP to Downloads")
                 }
             }
 

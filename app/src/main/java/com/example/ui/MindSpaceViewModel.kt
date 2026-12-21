@@ -13,6 +13,7 @@ import com.example.data.CREATOR_NAME
 import com.example.data.ChartDataResult
 import com.example.data.ChatMessage
 import com.example.data.ChatSession
+import com.example.data.GroundedSource
 import com.example.data.ImageAspectPreset
 import com.example.data.LocalDataStore
 import com.example.data.QuizQuestion
@@ -63,14 +64,15 @@ enum class StudioModule(
     val title: String,
     val subtitle: String
 ) {
-    IMAGE("Images", "Generate & edit AI art"),
-    CODING("Coding", "Code & live HTML preview"),
+    LIVE_CAMERA("Live Camera", "Real-time AI camera Q&A"),
+    IMAGE("Images", "Free AI art & photo edit"),
+    CODING("Coding", "Code, preview & ZIP export"),
     VIDEO("Video", "Scripts, analysis & summaries"),
     STUDY("Study", "Math, science & AI quizzes"),
     WRITING("Writing", "Emails, ads, Urdu & Sindhi"),
-    RESEARCH("Search", "Deep briefings & URL summary"),
-    DOCS("Documents", "Photo & file Q&A assistant"),
-    TOOLS("Tools", "Calculator & AI data charts"),
+    RESEARCH("Search", "Live web search & citations"),
+    DOCS("Documents", "PDF, Word, Excel & Photo AI"),
+    TOOLS("Tools", "Calculator, charts & converter"),
     MEMORY("Memory", "Personal AI memory bank"),
     PROFILE("Profile", "Verified profile & settings")
 }
@@ -158,6 +160,15 @@ class MindSpaceViewModel(
 
     private val _docState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
     val docState: StateFlow<StudioTextState> = _docState.asStateFlow()
+
+    private val _liveCameraState = MutableStateFlow<StudioTextState>(StudioTextState.Idle)
+    val liveCameraState: StateFlow<StudioTextState> = _liveCameraState.asStateFlow()
+
+    private val _researchSources = MutableStateFlow<List<GroundedSource>>(emptyList())
+    val researchSources: StateFlow<List<GroundedSource>> = _researchSources.asStateFlow()
+
+    private val _researchQueries = MutableStateFlow<List<String>>(emptyList())
+    val researchQueries: StateFlow<List<String>> = _researchQueries.asStateFlow()
 
     private val _chartState = MutableStateFlow<ChartStudioState>(ChartStudioState.Idle)
     val chartState: StateFlow<ChartStudioState> = _chartState.asStateFlow()
@@ -392,11 +403,10 @@ class MindSpaceViewModel(
 
     // --- Image Studio ---
 
-    fun generateOrEditImage(
+    fun generateImage(
         prompt: String,
         style: String,
-        aspectPreset: ImageAspectPreset,
-        sourceBitmap: Bitmap? = null
+        aspectPreset: ImageAspectPreset
     ) {
         if (prompt.isBlank()) {
             _imageState.value = ImageStudioState.Error("Please enter an image prompt.")
@@ -405,7 +415,7 @@ class MindSpaceViewModel(
         viewModelScope.launch {
             _imageState.value = ImageStudioState.Loading
             try {
-                val bitmap = aiService.generateOrEditImage(prompt, style, aspectPreset, sourceBitmap)
+                val bitmap = aiService.generateImage(prompt, style, aspectPreset)
                 _imageState.value = ImageStudioState.Success(bitmap, prompt)
             } catch (e: TimeoutCancellationException) {
                 _imageState.value = ImageStudioState.Error("Image generation timed out after 60 seconds.")
@@ -493,19 +503,106 @@ class MindSpaceViewModel(
         runTextStudio(_writingState, "Format: $format\nTone: $tone\nLanguage: $language\nBrief:\n$prompt", sys, AiModelMode.HYDROGEN)
     }
 
-    fun runResearchStudio(mode: String, query: String) {
-        val sys = "You are Mind Space Ai Research Assistant (created by $CREATOR_NAME). Provide structured briefings with Executive Summary, Key Findings, Verified Concepts, Actionable Insights, and a note reminding users to double-check live breaking URLs or timestamps if needed."
-        runTextStudio(_researchState, "Task: $mode\nQuery/URL/Article:\n$query", sys, AiModelMode.REASONING)
+    fun askLiveCameraFrame(prompt: String, frame: Bitmap, onComplete: (String) -> Unit = {}) {
+        val sys = "You are Mind Space Ai Live Camera Assistant (created by $CREATOR_NAME). You are looking at a live camera snapshot from the user's phone. Give a clear, concise, direct answer suitable for reading aloud. Match the user's language (English, Roman Urdu, Urdu, or Sindhi)."
+        viewModelScope.launch {
+            _liveCameraState.value = StudioTextState.Loading
+            try {
+                val result = aiService.streamSinglePrompt(
+                    prompt = prompt.ifBlank { "Describe what you see and explain anything useful." },
+                    modelMode = AiModelMode.HYDROGEN,
+                    systemPrompt = sys,
+                    attachedImage = frame
+                ) { partial ->
+                    _liveCameraState.value = StudioTextState.Streaming(partial)
+                }
+                _liveCameraState.value = StudioTextState.Success(result)
+                onComplete(result)
+            } catch (e: TimeoutCancellationException) {
+                _liveCameraState.value = StudioTextState.Error("Camera analysis timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Live camera error", e)
+                _liveCameraState.value = StudioTextState.Error(e.localizedMessage ?: "Camera analysis failed.")
+            }
+        }
     }
 
-    fun runDocAnalysis(fileName: String, docText: String, question: String, image: Bitmap? = null) {
-        val sys = "You are Mind Space Ai Document & Photo Assistant (created by $CREATOR_NAME). Analyze attached images or document contents accurately, summarize clearly, and answer questions directly."
+    fun clearLiveCameraAnswer() {
+        _liveCameraState.value = StudioTextState.Idle
+    }
+
+    fun runResearchStudio(mode: String, query: String) {
+        if (query.isBlank()) {
+            _researchState.value = StudioTextState.Error("Please enter your search or research topic.")
+            return
+        }
+        val sys = "You are Mind Space Ai Live Research Assistant (created by $CREATOR_NAME). Use live web search when available and provide a structured briefing with Executive Summary, Key Facts, Latest Details, and Actionable Takeaways. Match the user's language."
+        viewModelScope.launch {
+            _researchState.value = StudioTextState.Loading
+            _researchSources.value = emptyList()
+            _researchQueries.value = emptyList()
+            try {
+                val result = aiService.runGroundedResearch(
+                    prompt = "Task: $mode\nQuery/URL/Article:\n$query",
+                    systemPrompt = sys
+                ) { partial ->
+                    _researchState.value = StudioTextState.Streaming(partial)
+                }
+                _researchSources.value = result.sources
+                _researchQueries.value = result.searchQueries
+                _researchState.value = StudioTextState.Success(result.text)
+            } catch (e: TimeoutCancellationException) {
+                _researchState.value = StudioTextState.Error("Research timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Research error", e)
+                _researchState.value = StudioTextState.Error(e.localizedMessage ?: "Research failed.")
+            }
+        }
+    }
+
+    fun runDocAnalysis(
+        fileName: String,
+        docText: String,
+        question: String,
+        image: Bitmap? = null,
+        extraPages: List<Bitmap> = emptyList()
+    ) {
+        val sys = "You are Mind Space Ai Document & Photo Assistant (created by $CREATOR_NAME). Analyze attached images, rendered PDF pages, Word/Excel/PowerPoint text, or files accurately, summarize clearly, and answer questions directly."
         val prompt = buildString {
             append("File/Source: $fileName\n")
             if (docText.isNotBlank()) append("Extracted content:\n${docText.take(20_000)}\n\n")
             append("Question: ${question.ifBlank { "Summarize this file and list the most important takeaways." }}")
         }
-        runTextStudio(_docState, prompt, sys, AiModelMode.HYDROGEN, image)
+        if (prompt.isBlank()) {
+            _docState.value = StudioTextState.Error("Please attach a file/photo or enter a question.")
+            return
+        }
+        viewModelScope.launch {
+            _docState.value = StudioTextState.Loading
+            try {
+                val result = aiService.streamSinglePrompt(
+                    prompt = prompt,
+                    modelMode = AiModelMode.HYDROGEN,
+                    systemPrompt = sys,
+                    attachedImage = image,
+                    attachedImages = extraPages
+                ) { partial ->
+                    _docState.value = StudioTextState.Streaming(partial)
+                }
+                _docState.value = StudioTextState.Success(result)
+            } catch (e: TimeoutCancellationException) {
+                _docState.value = StudioTextState.Error("Document analysis timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Document analysis error", e)
+                _docState.value = StudioTextState.Error(e.localizedMessage ?: "Document analysis failed.")
+            }
+        }
     }
 
     fun runChartGenerator(prompt: String) {
@@ -536,6 +633,19 @@ class MindSpaceViewModel(
 
     fun deleteMemory(memoryId: String) {
         store.deleteMemory(memoryId)
+    }
+
+    fun exportBackupJson(): String = store.exportBackupJson()
+
+    fun importBackupJson(raw: String): Result<String> {
+        val result = store.importBackupJson(raw)
+        result.onSuccess { msg ->
+            _darkTheme.value = store.profile.value.darkTheme
+            _selectedLanguage.value = store.profile.value.preferredLanguage
+            _selectedModel.value = AiModelMode.fromId(store.profile.value.preferredModel)
+            _statusMessage.value = msg
+        }
+        return result
     }
 
     companion object {
