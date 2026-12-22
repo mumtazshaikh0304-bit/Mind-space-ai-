@@ -39,8 +39,18 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,15 +59,19 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +86,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.APP_BRAND_NAME
 import com.example.data.CREATOR_NAME
+import com.example.data.ChatSession
+import com.example.data.DEFAULT_PERSONAS
+import com.example.data.FileShareUtils
 import com.example.data.LocalDataStore
 import com.example.data.VoiceAssistantManager
 import com.example.data.configureAppCheck
@@ -86,6 +103,7 @@ import com.example.ui.screens.DocsStudioScreen
 import com.example.ui.screens.ImageStudioScreen
 import com.example.ui.screens.LiveCameraScreen
 import com.example.ui.screens.MemoryScreen
+import com.example.ui.screens.PersonasScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ResearchStudioScreen
 import com.example.ui.screens.SpaceHubScreen
@@ -142,6 +160,10 @@ private fun MindSpaceApp() {
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
     val selectedLanguage by viewModel.selectedLanguage.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val customPersonas by viewModel.customPersonas.collectAsStateWithLifecycle()
+    val activePersona by viewModel.activePersona.collectAsStateWithLifecycle()
+    val isTemporaryChat by viewModel.isTemporaryChat.collectAsStateWithLifecycle()
+    val allPersonas = remember(customPersonas) { DEFAULT_PERSONAS + customPersonas }
     val voiceResponse by viewModel.voiceResponse.collectAsStateWithLifecycle()
     val voiceIsThinking by viewModel.voiceIsThinking.collectAsStateWithLifecycle()
     val voiceShowsCreator by viewModel.voiceShowsCreator.collectAsStateWithLifecycle()
@@ -162,6 +184,11 @@ private fun MindSpaceApp() {
     val docState by viewModel.docState.collectAsStateWithLifecycle()
     val chartState by viewModel.chartState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+
+    var drawerSearch by remember { mutableStateOf("") }
+    var renamingSession by remember { mutableStateOf<ChatSession?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let {
@@ -248,6 +275,27 @@ private fun MindSpaceApp() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    viewModel.openModule(StudioModule.PERSONAS)
+                                    scope.launch { drawerState.close() }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.SmartToy, contentDescription = null)
+                                Text("AI Assistants (${allPersonas.size})", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
                                     viewModel.openModule(StudioModule.MEMORY)
                                     scope.launch { drawerState.close() }
                                 }
@@ -262,30 +310,68 @@ private fun MindSpaceApp() {
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Recent Chats",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = drawerSearch,
+                            onValueChange = { drawerSearch = it },
+                            placeholder = { Text("Search chats...") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("drawer_search_field")
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Recent Chats",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (chatSessions.isNotEmpty()) {
+                                TextButton(onClick = { showClearAllConfirm = true }) {
+                                    Text("Clear All", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+
+                        val filteredChats = remember(chatSessions, drawerSearch) {
+                            val q = drawerSearch.trim()
+                            if (q.isEmpty()) chatSessions
+                            else chatSessions.filter {
+                                it.title.contains(q, ignoreCase = true) ||
+                                    it.preview.contains(q, ignoreCase = true)
+                            }
+                        }
 
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (chatSessions.isEmpty()) {
+                            if (filteredChats.isEmpty()) {
                                 item {
                                     Text(
-                                        text = "No chat history yet. Start your first conversation!",
+                                        text = if (drawerSearch.isBlank()) {
+                                            "No chat history yet. Start your first conversation!"
+                                        } else {
+                                            "No chats match \"$drawerSearch\"."
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(10.dp)
                                     )
                                 }
                             } else {
-                                items(chatSessions, key = { it.id }) { session ->
+                                items(filteredChats, key = { it.id }) { session ->
+                                    var rowMenuExpanded by remember { mutableStateOf(false) }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -294,30 +380,79 @@ private fun MindSpaceApp() {
                                                 viewModel.openChatSession(session.id)
                                                 scope.launch { drawerState.close() }
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            Icons.Rounded.ChatBubbleOutline,
-                                            contentDescription = null,
+                                            if (session.isPinned) Icons.Rounded.PushPin else Icons.Rounded.ChatBubbleOutline,
+                                            contentDescription = if (session.isPinned) "Pinned chat" else null,
                                             modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = if (session.isPinned) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = session.title,
                                             style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (session.isPinned) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        IconButton(onClick = { viewModel.deleteChatSession(session.id) }) {
-                                            Icon(
-                                                Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Delete chat",
-                                                modifier = Modifier.size(18.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                        Box {
+                                            IconButton(onClick = { rowMenuExpanded = true }) {
+                                                Icon(
+                                                    Icons.Rounded.MoreVert,
+                                                    contentDescription = "Chat options",
+                                                    modifier = Modifier.size(18.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = rowMenuExpanded,
+                                                onDismissRequest = { rowMenuExpanded = false }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text(if (session.isPinned) "Unpin" else "Pin") },
+                                                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        viewModel.togglePinChatSession(session.id)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Rename") },
+                                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        renamingSession = session
+                                                        renameDraft = session.title
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Share Transcript") },
+                                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        val transcript = viewModel.exportChatTranscript(session.id)
+                                                        FileShareUtils.shareText(context, session.title, transcript)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Delete") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Rounded.DeleteOutline,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        viewModel.deleteChatSession(session.id)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -415,7 +550,17 @@ private fun MindSpaceApp() {
                             onSpeakText = { txt ->
                                 voiceManager.speak(txt, voicePitch, voiceRate, selectedLanguage)
                             },
-                            onDismissError = viewModel::clearChatError
+                            onDismissError = viewModel::clearChatError,
+                            activePersona = activePersona,
+                            isTemporaryChat = isTemporaryChat,
+                            onClearPersona = viewModel::clearPersona,
+                            onToggleTemporaryChat = viewModel::toggleTemporaryChat,
+                            onStopGenerating = viewModel::stopGenerating,
+                            onEditUserMessage = viewModel::editAndResendMessage,
+                            onOpenPersonas = {
+                                viewModel.selectTab(MainTab.SPACE)
+                                viewModel.openModule(StudioModule.PERSONAS)
+                            }
                         )
 
                         MainTab.VOICE -> VoiceModeScreen(
@@ -452,6 +597,14 @@ private fun MindSpaceApp() {
                                 voiceRate = voiceRate,
                                 onAskFrame = viewModel::askLiveCameraFrame,
                                 onClearAnswer = viewModel::clearLiveCameraAnswer,
+                                onBack = { viewModel.openModule(null) }
+                            )
+                            StudioModule.PERSONAS -> PersonasScreen(
+                                allPersonas = allPersonas,
+                                activePersonaId = activePersona.id,
+                                onSelectPersona = viewModel::selectPersona,
+                                onCreatePersona = viewModel::addCustomPersona,
+                                onDeletePersona = viewModel::deleteCustomPersona,
                                 onBack = { viewModel.openModule(null) }
                             )
                             StudioModule.IMAGE -> ImageStudioScreen(
@@ -559,6 +712,62 @@ private fun MindSpaceApp() {
                     }
                 }
             }
+        }
+
+        renamingSession?.let { target ->
+            AlertDialog(
+                onDismissRequest = { renamingSession = null },
+                title = { Text("Rename Chat") },
+                text = {
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.renameChatSession(target.id, renameDraft)
+                            renamingSession = null
+                        },
+                        enabled = renameDraft.isNotBlank()
+                    ) {
+                        Text("Save")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renamingSession = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        if (showClearAllConfirm) {
+            AlertDialog(
+                onDismissRequest = { showClearAllConfirm = false },
+                title = { Text("Clear All Chats?") },
+                text = { Text("This will permanently delete all saved chat history from this device.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showClearAllConfirm = false
+                            viewModel.clearAllChats()
+                            scope.launch { drawerState.close() }
+                        }
+                    ) {
+                        Text("Clear All")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearAllConfirm = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
     }
 }

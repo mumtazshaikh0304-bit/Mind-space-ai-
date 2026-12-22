@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +84,7 @@ fun SpaceHubScreen(
 ) {
     val modules = listOf(
         ModuleTile(StudioModule.LIVE_CAMERA, Icons.Rounded.PhotoCamera, VoiceEmeraldGlow),
+        ModuleTile(StudioModule.PERSONAS, Icons.Rounded.SmartToy, AccentViolet),
         ModuleTile(StudioModule.IMAGE, Icons.Rounded.Image, AccentCyan),
         ModuleTile(StudioModule.CODING, Icons.Rounded.Code, AccentIndigo),
         ModuleTile(StudioModule.VIDEO, Icons.Rounded.VideoLibrary, AccentRose),

@@ -37,8 +37,85 @@ data class UserProfile(
     val bio: String = "Mind Space Ai Verified Member",
     val photoUrl: String? = null,
     val darkTheme: Boolean = false,
+    val customInstructions: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class AiPersona(
+    val id: String,
+    val name: String,
+    val emoji: String,
+    val description: String,
+    val systemPrompt: String,
+    val isBuiltIn: Boolean = false
+)
+
+val DEFAULT_PERSONAS: List<AiPersona> = listOf(
+    AiPersona(
+        id = "builtin_general",
+        name = "General AI",
+        emoji = "✨",
+        description = "All-purpose super assistant",
+        systemPrompt = "",
+        isBuiltIn = true
+    ),
+    AiPersona(
+        id = "builtin_coder",
+        name = "Coding Architect",
+        emoji = "💻",
+        description = "Full-stack code, debugging & architecture",
+        systemPrompt = "Act as a senior software architect. Deliver clean, runnable, bug-free code with concise explanations and best practices.",
+        isBuiltIn = true
+    ),
+    AiPersona(
+        id = "builtin_tutor",
+        name = "Math & Science Tutor",
+        emoji = "🎓",
+        description = "Step-by-step teacher for exams & homework",
+        systemPrompt = "Act as a patient expert teacher. Break down every concept step by step with simple examples, formulas, and a short quiz/check at the end.",
+        isBuiltIn = true
+    ),
+    AiPersona(
+        id = "builtin_writer",
+        name = "Writing Coach",
+        emoji = "✍️",
+        description = "Emails, essays, Urdu/Sindhi & grammar",
+        systemPrompt = "Act as a professional editor and multilingual writer fluent in English, Roman Urdu, Urdu, and Sindhi. Produce crisp, engaging, publication-ready text.",
+        isBuiltIn = true
+    ),
+    AiPersona(
+        id = "builtin_business",
+        name = "Business Coach",
+        emoji = "📈",
+        description = "Startups, marketing, ads & strategy",
+        systemPrompt = "Act as a practical startup advisor and digital marketing strategist. Focus on actionable revenue plans, clear KPIs, and realistic execution steps.",
+        isBuiltIn = true
+    ),
+    AiPersona(
+        id = "builtin_career",
+        name = "Career & Resume",
+        emoji = "💼",
+        description = "CVs, interviews & job prep",
+        systemPrompt = "Act as an experienced hiring manager and resume coach. Write ATS-friendly bullet points, conduct mock interviews, and give honest actionable feedback.",
+        isBuiltIn = true
+    ),
+    AiPersona(
+        id = "builtin_travel",
+        name = "Travel Planner",
+        emoji = "✈️",
+        description = "Itineraries, budgets & local tips",
+        systemPrompt = "Act as a smart global travel planner. Build practical day-by-day itineraries with budget estimates, transit tips, and food recommendations.",
+        isBuiltIn = true
+    ),
+    AiPersona(
+        id = "builtin_fitness",
+        name = "Fitness & Routine",
+        emoji = "💪",
+        description = "Workouts, habits & meal planning",
+        systemPrompt = "Act as a supportive fitness and productivity coach. Suggest safe, balanced workout routines, practical meal ideas, and daily habit plans.",
+        isBuiltIn = true
+    )
 )
 
 @Keep
@@ -50,6 +127,7 @@ data class ChatSession(
     val preview: String = "",
     val modelMode: String = AiModelMode.HYDROGEN.id,
     val messageCount: Long = 0L,
+    val isPinned: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -63,6 +141,8 @@ data class ChatMessage(
     val text: String = "",
     val modelUsed: String? = null,
     val showsCreatorPhoto: Boolean = false,
+    val diagramPath: String? = null,
+    val diagramTitle: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

@@ -195,7 +195,7 @@ fun MemoryScreen(
 fun ProfileScreen(
     profile: UserProfile,
     darkTheme: Boolean,
-    onSaveProfile: (String, String, String, String, AiModelMode, Boolean) -> Unit,
+    onSaveProfile: (String, String, String, String, AiModelMode, Boolean, String) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
     onExportBackup: (() -> String)? = null,
     onImportBackup: ((String) -> Result<String>)? = null,
@@ -208,6 +208,7 @@ fun ProfileScreen(
     var displayName by remember(profile.displayName) { mutableStateOf(profile.displayName) }
     var email by remember(profile.email) { mutableStateOf(profile.email) }
     var bio by remember(profile.bio) { mutableStateOf(profile.bio) }
+    var customInstructions by remember(profile.customInstructions) { mutableStateOf(profile.customInstructions) }
     var language by remember(profile.preferredLanguage) { mutableStateOf(profile.preferredLanguage) }
     var model by remember(profile.preferredModel) { mutableStateOf(AiModelMode.fromId(profile.preferredModel)) }
 
@@ -362,6 +363,18 @@ fun ProfileScreen(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = customInstructions,
+                        onValueChange = { customInstructions = it },
+                        label = { Text("Custom AI Instructions (applies to every chat)") },
+                        placeholder = { Text("e.g. Always reply concisely with bullet points & practical examples.") },
+                        minLines = 3,
+                        maxLines = 5,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_instructions_field")
+                    )
                     Text("Preferred Language", style = MaterialTheme.typography.labelLarge)
                     StudioChipRow(
                         items = SUPPORTED_LANGUAGES,
@@ -386,7 +399,7 @@ fun ProfileScreen(
                         Switch(checked = darkTheme, onCheckedChange = onToggleTheme)
                     }
                     Button(
-                        onClick = { onSaveProfile(displayName, email, bio, language, model, darkTheme) },
+                        onClick = { onSaveProfile(displayName, email, bio, language, model, darkTheme, customInstructions) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("save_profile_button")

@@ -8,11 +8,13 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AiModelMode
+import com.example.data.AiPersona
 import com.example.data.AiService
 import com.example.data.CREATOR_NAME
 import com.example.data.ChartDataResult
 import com.example.data.ChatMessage
 import com.example.data.ChatSession
+import com.example.data.DEFAULT_PERSONAS
 import com.example.data.GroundedSource
 import com.example.data.ImageAspectPreset
 import com.example.data.LocalDataStore
@@ -20,7 +22,9 @@ import com.example.data.QuizQuestion
 import com.example.data.UserMemory
 import com.example.data.UserProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +69,7 @@ enum class StudioModule(
     val subtitle: String
 ) {
     LIVE_CAMERA("Live Camera", "Real-time AI camera Q&A"),
+    PERSONAS("Assistants", "Custom GPTs & personas"),
     IMAGE("Images", "Free AI art & photo edit"),
     CODING("Coding", "Code, preview & ZIP export"),
     VIDEO("Video", "Scripts, analysis & summaries"),
@@ -85,6 +90,15 @@ class MindSpaceViewModel(
     val profile: StateFlow<UserProfile> = store.profile
     val chatSessions: StateFlow<List<ChatSession>> = store.chats
     val memories: StateFlow<List<UserMemory>> = store.memories
+    val customPersonas: StateFlow<List<AiPersona>> = store.customPersonas
+
+    private val _activePersona = MutableStateFlow(DEFAULT_PERSONAS.first())
+    val activePersona: StateFlow<AiPersona> = _activePersona.asStateFlow()
+
+    private val _isTemporaryChat = MutableStateFlow(false)
+    val isTemporaryChat: StateFlow<Boolean> = _isTemporaryChat.asStateFlow()
+
+    private var chatJob: Job? = null
 
     private val _selectedTab = MutableStateFlow(MainTab.CHAT)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -216,13 +230,49 @@ class MindSpaceViewModel(
         bio: String,
         language: String,
         model: AiModelMode,
-        darkTheme: Boolean
+        darkTheme: Boolean,
+        customInstructions: String = store.profile.value.customInstructions
     ) {
         _darkTheme.value = darkTheme
         _selectedLanguage.value = language
         _selectedModel.value = model
-        store.saveProfile(displayName, email, bio, language, model.id, darkTheme)
+        store.saveProfile(displayName, email, bio, language, model.id, darkTheme, customInstructions)
         _statusMessage.value = "Verified profile saved!"
+    }
+
+    fun selectPersona(persona: AiPersona) {
+        _activePersona.value = persona
+        _activeModule.value = null
+        startNewChat()
+        _statusMessage.value = "${persona.emoji} ${persona.name} ready"
+    }
+
+    fun clearPersona() {
+        _activePersona.value = DEFAULT_PERSONAS.first()
+    }
+
+    fun addCustomPersona(name: String, emoji: String, description: String, systemPrompt: String) {
+        store.addCustomPersona(name, emoji, description, systemPrompt)
+        _statusMessage.value = "Custom assistant saved!"
+    }
+
+    fun deleteCustomPersona(id: String) {
+        store.deleteCustomPersona(id)
+        if (_activePersona.value.id == id) {
+            _activePersona.value = DEFAULT_PERSONAS.first()
+        }
+    }
+
+    fun toggleTemporaryChat() {
+        val next = !_isTemporaryChat.value
+        _isTemporaryChat.value = next
+        chatJob?.cancel()
+        _isChatSending.value = false
+        _activeChatId.value = null
+        _messages.value = emptyList()
+        _streamingReply.value = null
+        _chatError.value = null
+        _statusMessage.value = if (next) "Temporary Chat ON (not saved)" else "Temporary Chat OFF"
     }
 
     fun clearStatusMessage() {
@@ -234,6 +284,8 @@ class MindSpaceViewModel(
     }
 
     fun startNewChat() {
+        chatJob?.cancel()
+        _isChatSending.value = false
         _activeChatId.value = null
         _messages.value = emptyList()
         _streamingReply.value = null
@@ -242,6 +294,9 @@ class MindSpaceViewModel(
     }
 
     fun openChatSession(chatId: String) {
+        chatJob?.cancel()
+        _isChatSending.value = false
+        _isTemporaryChat.value = false
         _activeChatId.value = chatId
         _messages.value = store.loadMessages(chatId)
         _streamingReply.value = null
@@ -249,9 +304,39 @@ class MindSpaceViewModel(
         _selectedTab.value = MainTab.CHAT
     }
 
+    fun renameChatSession(chatId: String, newTitle: String) {
+        store.renameChatSession(chatId, newTitle)
+        _statusMessage.value = "Chat renamed"
+    }
+
+    fun togglePinChatSession(chatId: String) {
+        store.togglePinChatSession(chatId)
+    }
+
     fun deleteChatSession(chatId: String) {
         store.deleteChatSession(chatId)
         if (_activeChatId.value == chatId) startNewChat()
+    }
+
+    fun clearAllChats() {
+        store.clearAllChats()
+        startNewChat()
+        _statusMessage.value = "All chats cleared"
+    }
+
+    fun exportChatTranscript(chatId: String): String {
+        val session = store.chats.value.firstOrNull { it.id == chatId }
+        val msgs = store.loadMessages(chatId)
+        return buildString {
+            appendLine("# ${session?.title ?: "Mind Space Ai Chat"}")
+            appendLine()
+            msgs.forEach { m ->
+                val sender = if (m.role == "user") "You" else "Mind Space Ai"
+                appendLine("**$sender:**")
+                appendLine(m.text)
+                appendLine()
+            }
+        }.trim()
     }
 
     fun sendChatMessage(
@@ -278,11 +363,12 @@ class MindSpaceViewModel(
             append(effectivePrompt)
         }
 
-        viewModelScope.launch {
+        chatJob = viewModelScope.launch {
             _isChatSending.value = true
             _chatError.value = null
             _streamingReply.value = ""
 
+            val isTemp = _isTemporaryChat.value
             val priorHistory = _messages.value
             val userMsg = ChatMessage(
                 id = "u_${UUID.randomUUID().toString().take(8)}",
@@ -294,25 +380,45 @@ class MindSpaceViewModel(
             val updatedWithUser = priorHistory + userMsg
             _messages.value = updatedWithUser
 
-            val chatId = _activeChatId.value ?: store.createChatSession(
-                title = effectivePrompt.take(46),
-                modelMode = _selectedModel.value
-            ).also { _activeChatId.value = it }
-
-            store.saveMessages(chatId, updatedWithUser)
+            val chatId = if (isTemp) {
+                null
+            } else {
+                (_activeChatId.value ?: store.createChatSession(
+                    title = effectivePrompt.take(46),
+                    modelMode = _selectedModel.value
+                ).also { _activeChatId.value = it }).also {
+                    store.saveMessages(it, updatedWithUser)
+                }
+            }
 
             try {
+                val isDiagramReq = AiService.wantsDiagram(effectivePrompt)
+                val diagramJob = if (isDiagramReq) {
+                    async { aiService.fetchOrGenerateDiagram(store.appContext, effectivePrompt) }
+                } else {
+                    null
+                }
+                val promptForModel = if (isDiagramReq) {
+                    "$effectivePrompt\n\n[Instruction: A labeled diagram image is being attached right above your reply. Write a well-explained, clear, textbook-style guide matching the user's language covering: (1) Brief Overview, (2) Every Important Labeled Part with its role/function in bullet points, (3) Step-by-Step Working/Flow matching the diagram arrows, and (4) Quick Summary / Study Tip.]"
+                } else {
+                    effectivePrompt
+                }
+
                 val outcome = aiService.streamChatTurn(
                     history = priorHistory,
-                    userPrompt = effectivePrompt,
+                    userPrompt = promptForModel,
                     modelMode = _selectedModel.value,
                     language = _selectedLanguage.value,
                     memories = memories.value,
+                    customInstructions = store.profile.value.customInstructions,
+                    personaPrompt = _activePersona.value.systemPrompt,
                     attachedImage = attachedImage,
                     attachedDocumentText = attachedDocText
                 ) { partial, _ ->
                     _streamingReply.value = partial
                 }
+
+                val diagram = diagramJob?.await()
 
                 val modelMsg = ChatMessage(
                     id = "m_${UUID.randomUUID().toString().take(8)}",
@@ -320,19 +426,23 @@ class MindSpaceViewModel(
                     role = "model",
                     text = outcome.text,
                     modelUsed = outcome.modelUsed,
-                    showsCreatorPhoto = outcome.showsCreatorPhoto
+                    showsCreatorPhoto = outcome.showsCreatorPhoto,
+                    diagramPath = diagram?.localPath,
+                    diagramTitle = diagram?.title
                 )
                 val finalMessages = _messages.value + modelMsg
                 _messages.value = finalMessages
                 _streamingReply.value = null
 
-                store.saveMessages(chatId, finalMessages)
-                store.updateChatMetadata(
-                    chatId = chatId,
-                    preview = outcome.text.replace("\n", " ").take(120),
-                    modelMode = _selectedModel.value,
-                    messageCount = finalMessages.size.toLong()
-                )
+                if (chatId != null) {
+                    store.saveMessages(chatId, finalMessages)
+                    store.updateChatMetadata(
+                        chatId = chatId,
+                        preview = outcome.text.replace("\n", " ").take(120),
+                        modelMode = _selectedModel.value,
+                        messageCount = finalMessages.size.toLong()
+                    )
+                }
             } catch (e: TimeoutCancellationException) {
                 _streamingReply.value = null
                 _chatError.value = "Response timed out. Please try again."
@@ -344,8 +454,47 @@ class MindSpaceViewModel(
                 _chatError.value = e.localizedMessage ?: "AI generation failed."
             } finally {
                 _isChatSending.value = false
+                chatJob = null
             }
         }
+    }
+
+    fun stopGenerating() {
+        val partial = _streamingReply.value?.trim().orEmpty()
+        chatJob?.cancel()
+        chatJob = null
+        _isChatSending.value = false
+        _streamingReply.value = null
+        if (partial.isNotBlank()) {
+            val stoppedMsg = ChatMessage(
+                id = "m_${UUID.randomUUID().toString().take(8)}",
+                userId = "local",
+                role = "model",
+                text = partial,
+                modelUsed = _selectedModel.value.modelName
+            )
+            val finalMessages = _messages.value + stoppedMsg
+            _messages.value = finalMessages
+            val chatId = _activeChatId.value
+            if (chatId != null && !_isTemporaryChat.value) {
+                store.saveMessages(chatId, finalMessages)
+                store.updateChatMetadata(
+                    chatId = chatId,
+                    preview = partial.replace("\n", " ").take(120),
+                    modelMode = _selectedModel.value,
+                    messageCount = finalMessages.size.toLong()
+                )
+            }
+        }
+    }
+
+    fun editAndResendMessage(messageId: String, newText: String) {
+        val clean = newText.trim()
+        if (clean.isEmpty() || _isChatSending.value) return
+        val idx = _messages.value.indexOfFirst { it.id == messageId }
+        if (idx < 0) return
+        _messages.value = _messages.value.take(idx)
+        sendChatMessage(clean)
     }
 
     fun regenerateLastReply() {
@@ -375,6 +524,8 @@ class MindSpaceViewModel(
                     modelMode = AiModelMode.FLASH_LITE,
                     language = _selectedLanguage.value,
                     memories = memories.value,
+                    customInstructions = store.profile.value.customInstructions,
+                    personaPrompt = _activePersona.value.systemPrompt,
                     attachedImage = attachedImage
                 ) { partial, _ ->
                     _voiceResponse.value = partial

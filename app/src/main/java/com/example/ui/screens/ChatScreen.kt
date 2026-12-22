@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +39,9 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Menu
@@ -44,15 +49,22 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,16 +84,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.example.data.AiModelMode
+import com.example.data.AiPersona
 import com.example.data.ChatMessage
+import com.example.data.DEFAULT_PERSONAS
 import com.example.data.FileShareUtils
 import com.example.data.SUPPORTED_LANGUAGES
 import com.example.data.UserProfile
+import com.example.ui.components.CanvasEditorDialog
 import com.example.ui.components.CreatorIdentityCard
 import com.example.ui.components.MindSpaceLogoMark
+import com.example.ui.components.RichMarkdownText
 import com.example.ui.components.VerifiedBlueTick
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.MindSpaceTokens
+import java.io.File
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -102,7 +120,14 @@ fun ChatScreen(
     onSendMessage: (String, Bitmap?, String?, String?) -> Unit,
     onRegenerate: () -> Unit,
     onSpeakText: (String) -> Unit,
-    onDismissError: () -> Unit
+    onDismissError: () -> Unit,
+    activePersona: AiPersona? = null,
+    isTemporaryChat: Boolean = false,
+    onClearPersona: (() -> Unit)? = null,
+    onToggleTemporaryChat: (() -> Unit)? = null,
+    onStopGenerating: (() -> Unit)? = null,
+    onEditUserMessage: ((String, String) -> Unit)? = null,
+    onOpenPersonas: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -114,6 +139,9 @@ fun ChatScreen(
     var attachedDocText by remember { mutableStateOf<String?>(null) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
+    var canvasText by remember { mutableStateOf<String?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var editingDraft by remember { mutableStateOf("") }
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -139,7 +167,7 @@ fun ChatScreen(
 
     LaunchedEffect(messages.size, streamingReply) {
         if (messages.isNotEmpty() || !streamingReply.isNullOrEmpty()) {
-            val target = (messages.size + if (streamingReply != null) 1 else 0 - 1).coerceAtLeast(0)
+            val target = (messages.size + (if (streamingReply != null) 1 else 0) - 1).coerceAtLeast(0)
             listState.animateScrollToItem(target)
         }
     }
@@ -236,25 +264,124 @@ fun ChatScreen(
                 }
             }
 
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                modifier = Modifier.border(
-                    1.dp,
-                    MindSpaceTokens.colors.subtleBorder,
-                    CircleShape
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(
-                    onClick = onOpenVoiceMode,
-                    modifier = Modifier.testTag("header_voice_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = "Open Voice Mode",
-                        tint = MaterialTheme.colorScheme.onSurface
+                if (onToggleTemporaryChat != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isTemporaryChat) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.border(
+                            1.dp,
+                            if (isTemporaryChat) MaterialTheme.colorScheme.primary
+                            else MindSpaceTokens.colors.subtleBorder,
+                            CircleShape
+                        )
+                    ) {
+                        IconButton(
+                            onClick = onToggleTemporaryChat,
+                            modifier = Modifier.testTag("toggle_temp_chat_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = if (isTemporaryChat) "Disable Temporary Chat" else "Enable Temporary Chat",
+                                tint = if (isTemporaryChat) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.border(
+                        1.dp,
+                        MindSpaceTokens.colors.subtleBorder,
+                        CircleShape
                     )
+                ) {
+                    IconButton(
+                        onClick = onOpenVoiceMode,
+                        modifier = Modifier.testTag("header_voice_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Open Voice Mode",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        // Status chips for Temporary Chat and Active Custom Persona
+        val showPersonaBadge = activePersona != null && activePersona.id != DEFAULT_PERSONAS.first().id
+        if (isTemporaryChat || showPersonaBadge) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isTemporaryChat) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Temporary Chat • Not saved to history",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+                if (showPersonaBadge && activePersona != null) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${activePersona.emoji} ${activePersona.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (onClearPersona != null) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Switch back to General AI",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onClearPersona() }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -362,7 +489,35 @@ fun ChatScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (onOpenPersonas != null) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier
+                                    .clickable { onOpenPersonas() }
+                                    .testTag("empty_assistants_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.SmartToy,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Assistants",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
                         val starters = listOf(
+                            "Human heart ka labeled diagram bheje",
                             "Roman Urdu mein samjhao AI kaise kaam karta hai",
                             "Build a modern portfolio HTML website",
                             "اردو میں ایک خوبصورت نظم لکھو",
@@ -432,13 +587,25 @@ fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    val lastModelMsg = messages.lastOrNull { it.role == "model" }
                     items(messages, key = { it.id }) { msg ->
+                        val isLatestModel = msg.id == lastModelMsg?.id
                         ChatMessageBubble(
                             message = msg,
                             onCopy = { FileShareUtils.copyToClipboard(context, "Mind Space Ai", msg.text) },
                             onShare = { FileShareUtils.shareText(context, "Mind Space Ai", msg.text) },
                             onSpeak = { onSpeakText(msg.text) },
-                            onRegenerate = if (msg == messages.lastOrNull { it.role == "model" }) onRegenerate else null
+                            onRegenerate = if (isLatestModel) onRegenerate else null,
+                            onOpenCanvas = if (msg.role == "model") ({ canvasText = msg.text }) else null,
+                            onEditUser = if (msg.role == "user" && onEditUserMessage != null && !isSending) {
+                                {
+                                    editingMessage = msg
+                                    editingDraft = msg.text
+                                }
+                            } else null,
+                            onFollowUp = if (isLatestModel && !isSending) {
+                                { instruction -> onSendMessage(instruction, null, null, null) }
+                            } else null
                         )
                     }
 
@@ -650,7 +817,23 @@ fun ChatScreen(
                     )
                 }
 
-                if (inputText.isBlank() && attachedBitmap == null && attachedDocName == null) {
+                if (isSending && onStopGenerating != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        IconButton(
+                            onClick = onStopGenerating,
+                            modifier = Modifier.testTag("chat_stop_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop generating",
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                } else if (inputText.isBlank() && attachedBitmap == null && attachedDocName == null) {
                     if (onOpenLiveCamera != null) {
                         IconButton(
                             onClick = onOpenLiveCamera,
@@ -704,6 +887,50 @@ fun ChatScreen(
             }
         }
     }
+
+    canvasText?.let { textForCanvas ->
+        CanvasEditorDialog(
+            initialText = textForCanvas,
+            onDismiss = { canvasText = null },
+            onRefineWithAi = { prompt -> onSendMessage(prompt, null, null, null) }
+        )
+    }
+
+    editingMessage?.let { msgToEdit ->
+        AlertDialog(
+            onDismissRequest = { editingMessage = null },
+            title = { Text("Edit & Resend Message") },
+            text = {
+                OutlinedTextField(
+                    value = editingDraft,
+                    onValueChange = { editingDraft = it },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val updated = editingDraft.trim()
+                        editingMessage = null
+                        if (updated.isNotEmpty()) {
+                            onEditUserMessage?.invoke(msgToEdit.id, updated)
+                        }
+                    },
+                    enabled = editingDraft.isNotBlank()
+                ) {
+                    Text("Resend")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingMessage = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -713,7 +940,10 @@ private fun ChatMessageBubble(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onSpeak: () -> Unit,
-    onRegenerate: (() -> Unit)?
+    onRegenerate: (() -> Unit)?,
+    onOpenCanvas: (() -> Unit)? = null,
+    onEditUser: (() -> Unit)? = null,
+    onFollowUp: ((String) -> Unit)? = null
 ) {
     val isUser = message.role == "user"
     Column(
@@ -721,17 +951,32 @@ private fun ChatMessageBubble(
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
         if (isUser) {
-            Surface(
-                shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.widthIn(max = 320.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
+                if (onEditUser != null) {
+                    IconButton(onClick = onEditUser) {
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = "Edit and resend message",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.widthIn(max = 300.dp)
+                ) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
             }
         } else {
             Row(
@@ -741,6 +986,13 @@ private fun ChatMessageBubble(
             ) {
                 MindSpaceLogoMark(size = 28.dp)
                 Column(modifier = Modifier.weight(1f)) {
+                    if (!message.diagramPath.isNullOrBlank()) {
+                        DiagramMessageCard(
+                            diagramPath = message.diagramPath,
+                            title = message.diagramTitle ?: "Labeled Diagram"
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
                     Surface(
                         shape = RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -752,10 +1004,8 @@ private fun ChatMessageBubble(
                                 RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp)
                             )
                     ) {
-                        Text(
+                        RichMarkdownText(
                             text = message.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(14.dp)
                         )
                     }
@@ -767,7 +1017,9 @@ private fun ChatMessageBubble(
 
                     if (!isStreaming) {
                         Row(
-                            modifier = Modifier.padding(top = 2.dp),
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = onCopy) {
@@ -794,6 +1046,16 @@ private fun ChatMessageBubble(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            if (onOpenCanvas != null) {
+                                IconButton(onClick = onOpenCanvas) {
+                                    Icon(
+                                        Icons.Rounded.EditNote,
+                                        contentDescription = "Open in AI Canvas Editor",
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             if (onRegenerate != null) {
                                 IconButton(onClick = onRegenerate) {
                                     Icon(
@@ -808,11 +1070,167 @@ private fun ChatMessageBubble(
                                 Text(
                                     text = message.modelUsed.replace("gemini-", ""),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(end = 6.dp)
                                 )
                             }
                         }
+
+                        if (onFollowUp != null) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(top = 4.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    "Shorten" to "Please shorten your previous answer into concise key points.",
+                                    "More Detail" to "Please expand your previous answer with more detail and examples.",
+                                    "Explain Simply" to "Explain your previous answer in very simple words like for a beginner."
+                                ).forEach { (label, followPrompt) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .border(
+                                                1.dp,
+                                                MindSpaceTokens.colors.subtleBorder,
+                                                RoundedCornerShape(50)
+                                            )
+                                            .clickable { onFollowUp(followPrompt) }
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagramMessageCard(
+    diagramPath: String,
+    title: String
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showFullScreen by remember { mutableStateOf(false) }
+
+    val bitmap = remember(diagramPath) {
+        val file = File(diagramPath)
+        if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+    } ?: return
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color.White,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(18.dp))
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            val res = FileShareUtils.saveBitmapToGallery(
+                                context = context,
+                                bitmap = bitmap,
+                                displayName = title.replace(Regex("[^a-zA-Z0-9]+"), "_").lowercase()
+                            )
+                            Toast.makeText(
+                                context,
+                                if (res.isSuccess) "Diagram saved to Pictures/MindSpaceAi" else "Save failed",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Rounded.Download,
+                        contentDescription = "Save diagram to Gallery",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .clickable { showFullScreen = true }
+                    .padding(8.dp)
+            )
+            Text(
+                text = "Tap diagram to zoom",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF5F6368),
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(bottom = 8.dp)
+            )
+        }
+    }
+
+    if (showFullScreen) {
+        Dialog(onDismissRequest = { showFullScreen = false }) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color.White,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f).padding(start = 6.dp)
+                        )
+                        IconButton(onClick = { showFullScreen = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close diagram", tint = Color.Black)
+                        }
+                    }
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White)
+                            .padding(4.dp)
+                    )
                 }
             }
         }

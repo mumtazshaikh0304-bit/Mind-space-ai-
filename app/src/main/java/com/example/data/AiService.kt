@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
@@ -8,12 +9,8 @@ import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AspectRatio
 import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.ImageConfig
-import com.google.firebase.ai.type.ImagePart
-import com.google.firebase.ai.type.ImageSize
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -25,12 +22,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -75,10 +74,17 @@ data class ChartDataResult(
     val values: List<Double>
 )
 
+data class DiagramResult(
+    val localPath: String,
+    val title: String,
+    val sourceLabel: String
+)
+
 data class StreamOutcome(
     val text: String,
     val modelUsed: String,
-    val showsCreatorPhoto: Boolean
+    val showsCreatorPhoto: Boolean,
+    val diagram: DiagramResult? = null
 )
 
 data class GroundedSource(
@@ -164,9 +170,36 @@ class AiService {
                     normalized.contains("irfan")
                 )
         }
+
+        private val DIAGRAM_KEYWORDS = listOf(
+            "diagram", "labelled", "labeled", "anatomy", "cross section",
+            "cross-section", "structure of", "parts of", "labeled chart",
+            "naksha", "khaka", "tasveer", "ڈایاگرام", "خاکہ", "نقشہ",
+            "تشریح", "خاکو", "نقشو"
+        )
+
+        fun wantsDiagram(prompt: String): Boolean {
+            val lower = prompt.lowercase().trim()
+            return DIAGRAM_KEYWORDS.any { lower.contains(it) }
+        }
+
+        fun cleanDiagramTopicFallback(prompt: String): String {
+            return prompt
+                .replace(Regex("(?i)\\b(please|pls|mujhe|mujh|ek|a|an|the|send|show|give|make|draw|create|bheje|bhejo|dikhao|dikha|bana|banao|with|and|labels?|labelled|labeled|diagram|well|explained|explanation|explain|ka|ki|ke|of|for|about|structure|me|in|detail|detailed|sample)\\b"), " ")
+                .replace(Regex("[?.,!:\"'()\\[\\]]"), " ")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+                .take(80)
+                .ifBlank { "human heart" }
+        }
     }
 
-    private fun buildSystemInstruction(language: String, memories: List<UserMemory>): Content {
+    private fun buildSystemInstruction(
+        language: String,
+        memories: List<UserMemory>,
+        customInstructions: String = "",
+        personaPrompt: String = ""
+    ): Content {
         val memoryBlock = if (memories.isEmpty()) {
             "No custom user memories saved yet."
         } else {
@@ -177,6 +210,8 @@ class AiService {
         } else {
             "Prefer responding in $language unless the user explicitly asks for another language."
         }
+        val personaBlock = if (personaPrompt.isNotBlank()) "\nActive Assistant Role:\n$personaPrompt\n" else ""
+        val customBlock = if (customInstructions.isNotBlank()) "\nUser Custom Instructions (follow closely):\n$customInstructions\n" else ""
         return content("system") {
             text(
                 """
@@ -188,10 +223,11 @@ class AiService {
                 Language guidance:
                 - $langHint
                 - You fluently support English, Roman Urdu, Urdu (اردو), and Sindhi (سنڌي).
+                $personaBlock$customBlock
                 User-approved Personal Memories:
                 $memoryBlock
                 Quality guidelines:
-                - Give clear, structured, actionable, natural answers.
+                - Give clear, structured, actionable, natural answers using clean Markdown (headings, bullets, bold terms, fenced code blocks).
                 - Never mention subscriptions or paid plans — $APP_BRAND_NAME is open and free for users.
                 - When writing code, return complete, runnable, clean code in fenced blocks.
                 """.trimIndent()
@@ -199,17 +235,28 @@ class AiService {
         }
     }
 
+    private fun isAppCheckOrTokenError(e: Exception): Boolean {
+        val msg = e.message.orEmpty().lowercase()
+        return "app check" in msg ||
+            "appcheck" in msg ||
+            "token" in msg ||
+            "unauthenticated" in msg ||
+            "invalid" in msg && ("auth" in msg || "credential" in msg || "token" in msg || "firebase" in msg) ||
+            "401" in msg ||
+            "403" in msg
+    }
+
     private fun isTransientFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
             val msg = e.message.orEmpty().lowercase()
-            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) {
-                return false
-            }
+            if (isAppCheckOrTokenError(e)) return true
+            if (NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
                 TRANSIENT_PHRASES.any { it in msg }
         }
-        return false
+        val msg = e.message.orEmpty().lowercase()
+        return isAppCheckOrTokenError(e) || TRANSIENT_PHRASES.any { it in msg }
     }
 
     private suspend fun <T> runWithFallback(
@@ -219,6 +266,7 @@ class AiService {
         fallbackName: String,
         block: suspend (GenerativeModel, String) -> T
     ): T {
+        var tokenRefreshed = false
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryName) }
         } catch (e: TimeoutCancellationException) {
@@ -227,10 +275,39 @@ class AiService {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
-            Log.w(TAG, "Primary model $primaryName transient failure; failing over to $fallbackName", e)
+            if (isAppCheckOrTokenError(e)) {
+                Log.w(TAG, "App Check/token issue on $primaryName; force-refreshing token and retrying once.", e)
+                tokenRefreshed = true
+                forceRefreshAppCheckToken()
+                delay(450L)
+                try {
+                    return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryName) }
+                } catch (retryErr: CancellationException) {
+                    throw retryErr
+                } catch (retryErr: Exception) {
+                    Log.w(TAG, "Retry after token refresh failed on $primaryName; trying $fallbackName", retryErr)
+                }
+            } else if (!isTransientFailure(e)) {
+                throw e
+            } else {
+                Log.w(TAG, "Primary model $primaryName transient/quota failure; failing over to $fallbackName", e)
+            }
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, fallbackName) }
+        delay(350L)
+        return try {
+            withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, fallbackName) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!tokenRefreshed && isAppCheckOrTokenError(e)) {
+                Log.w(TAG, "Fallback $fallbackName hit App Check/token issue; force-refreshing and retrying once.", e)
+                forceRefreshAppCheckToken()
+                delay(450L)
+                withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, fallbackName) }
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun createTextModel(
@@ -355,12 +432,14 @@ class AiService {
         modelMode: AiModelMode,
         language: String,
         memories: List<UserMemory>,
+        customInstructions: String = "",
+        personaPrompt: String = "",
         attachedImage: Bitmap? = null,
         attachedDocumentText: String? = null,
         onChunk: (partialText: String, activeModel: String) -> Unit
     ): StreamOutcome {
         val showCreator = wantsCreatorPhoto(userPrompt)
-        val systemInstruction = buildSystemInstruction(language, memories)
+        val systemInstruction = buildSystemInstruction(language, memories, customInstructions, personaPrompt)
         val primaryName = modelMode.modelName
         val primaryLevel = when (modelMode) {
             AiModelMode.HYDROGEN -> ThinkingLevel.LOW
@@ -370,11 +449,7 @@ class AiService {
         val primaryModel = createTextModel(primaryName, primaryLevel, systemInstruction)
         val fallbackModel = createTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemInstruction)
 
-        val chatHistory = history.takeLast(16).map { msg ->
-            content(if (msg.role == "model") "model" else "user") {
-                text(msg.text.ifBlank { " " })
-            }
-        }
+        val chatHistory = normalizeChatHistory(history)
 
         val combinedPrompt = buildString {
             if (!attachedDocumentText.isNullOrBlank()) {
@@ -665,6 +740,149 @@ class AiService {
                 ?: throw IllegalStateException("Could not decode the generated image. Please try again.")
         }
     }
+
+    private fun normalizeChatHistory(history: List<ChatMessage>): List<Content> {
+        // Keep last 14 messages, ensure it starts with "user", and merge consecutive same-role turns
+        val trimmed = history.takeLast(14).filter { it.text.isNotBlank() }
+        val merged = mutableListOf<Pair<String, String>>()
+        for (msg in trimmed) {
+            val role = if (msg.role == "model") "model" else "user"
+            val snippet = msg.text.take(4000)
+            if (merged.isNotEmpty() && merged.last().first == role) {
+                val prev = merged.removeAt(merged.lastIndex)
+                merged.add(role to "${prev.second}\n\n$snippet")
+            } else {
+                merged.add(role to snippet)
+            }
+        }
+        while (merged.isNotEmpty() && merged.first().first != "user") {
+            merged.removeAt(0)
+        }
+        return merged.map { (role, text) ->
+            content(role) { text(text) }
+        }
+    }
+
+    suspend fun resolveEnglishDiagramTopic(userPrompt: String): String {
+        val fallback = cleanDiagramTopicFallback(userPrompt)
+        return try {
+            val model = createTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+            val raw = withTimeout(10_000L) {
+                model.generateContent(
+                    "Extract ONLY the exact 2-5 word English scientific/educational subject to search for a labeled diagram from this message. No punctuation, no extra words.\nMessage: $userPrompt"
+                ).text.orEmpty()
+            }.trim().replace(Regex("[^a-zA-Z0-9\\s-]"), "").trim()
+            if (raw.length in 3..50) raw else fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    /**
+     * Fetches a crisp, accurately labeled textbook educational diagram from Wikimedia Commons
+     * first (exact arrows & spelling like a real biology/science book), and falls back to
+     * free AI diagram generation if no matching textbook diagram is found.
+     * Saves the image locally so it persists in chat history across restarts.
+     */
+    suspend fun fetchOrGenerateDiagram(context: Context, userPrompt: String): DiagramResult? =
+        withContext(Dispatchers.IO) {
+            val topic = resolveEnglishDiagramTopic(userPrompt)
+            val displayTitle = topic.split(Regex("\\s+")).joinToString(" ") { w ->
+                w.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            } + " Diagram"
+
+            var bitmap: Bitmap? = null
+            var sourceLabel = "Textbook Diagram"
+
+            // 1. Try Wikimedia Commons for crisp, accurately labeled SVG->PNG textbook diagrams
+            val queries = listOf("$topic labeled diagram", "$topic diagram")
+            for (q in queries) {
+                if (bitmap != null) break
+                try {
+                    val encoded = URLEncoder.encode(q, "UTF-8")
+                    val apiUrl = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=1200&format=json&gsrsearch=$encoded"
+                    val req = Request.Builder()
+                        .url(apiUrl)
+                        .header("User-Agent", "MindSpaceAi-Android/1.0")
+                        .get()
+                        .build()
+                    freeImageClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) return@use
+                        val body = res.body?.string().orEmpty()
+                        val pagesObj = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return@use
+                        val candidates = mutableListOf<Pair<Int, String>>()
+                        val keys = pagesObj.keys()
+                        while (keys.hasNext()) {
+                            val page = pagesObj.optJSONObject(keys.next()) ?: continue
+                            val title = page.optString("title", "").lowercase()
+                            val infoArr = page.optJSONArray("imageinfo") ?: continue
+                            val info = infoArr.optJSONObject(0) ?: continue
+                            val mime = info.optString("mime", "").lowercase()
+                            if (mime != "image/svg+xml" && mime != "image/png" && mime != "image/jpeg") continue
+                            val width = info.optInt("width", 0)
+                            val height = info.optInt("height", 0)
+                            if (width < 320 || height < 240) continue
+                            val imgUrl = info.optString("thumburl", "").ifBlank { info.optString("url", "") }
+                            if (imgUrl.isBlank()) continue
+                            var score = 0
+                            if (mime == "image/svg+xml") score += 4
+                            if ("en" in title || "english" in title) score += 3
+                            if ("diagram" in title) score += 3
+                            if ("label" in title) score += 2
+                            if (topic.lowercase().split(" ").all { it in title }) score += 4
+                            if ("icon" in title || "logo" in title || "coat_of_arms" in title) score -= 10
+                            candidates.add(score to imgUrl)
+                        }
+                        val bestUrl = candidates.sortedByDescending { it.first }.firstOrNull()?.second
+                        if (!bestUrl.isNullOrBlank()) {
+                            val imgReq = Request.Builder()
+                                .url(bestUrl)
+                                .header("User-Agent", "MindSpaceAi-Android/1.0")
+                                .get()
+                                .build()
+                            freeImageClient.newCall(imgReq).execute().use { imgRes ->
+                                if (imgRes.isSuccessful) {
+                                    val bytes = imgRes.body?.bytes()
+                                    if (bytes != null && bytes.isNotEmpty()) {
+                                        bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                        if (bitmap != null) {
+                                            sourceLabel = "Wikimedia Commons"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Wikimedia diagram search failed for '$q'", e)
+                }
+            }
+
+            // 2. Fallback to free AI diagram illustration generator
+            if (bitmap == null) {
+                try {
+                    val aiPrompt = "Clean white background educational textbook labeled diagram of $topic, clear leader lines, directional arrows, bold legible English labels, flat crisp medical science illustration"
+                    bitmap = withTimeout(IMAGE_TIMEOUT_MS) {
+                        generateFreeImage(aiPrompt, ImageAspectPreset.SQUARE)
+                    }
+                    sourceLabel = "AI Diagram"
+                } catch (e: Exception) {
+                    Log.w(TAG, "AI diagram fallback failed", e)
+                }
+            }
+
+            val finalBmp = bitmap ?: return@withContext null
+            val dir = File(context.filesDir, "diagrams").apply { mkdirs() }
+            val outFile = File(dir, "diagram_${System.currentTimeMillis()}.png")
+            outFile.outputStream().use { out ->
+                finalBmp.compress(Bitmap.CompressFormat.PNG, 92, out)
+            }
+            DiagramResult(
+                localPath = outFile.absolutePath,
+                title = displayTitle,
+                sourceLabel = sourceLabel
+            )
+        }
 
     suspend fun generateImage(
         prompt: String,

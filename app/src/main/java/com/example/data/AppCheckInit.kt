@@ -8,6 +8,8 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
@@ -35,7 +37,8 @@ private fun installRecaptchaProvider(context: Context): Boolean {
     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
     )
-    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+    FirebaseAppCheck.getInstance().setTokenAutoRefreshEnabled(true)
+    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed with auto-refresh enabled.")
     return true
 }
 
@@ -64,11 +67,13 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                FirebaseAppCheck.getInstance().setTokenAutoRefreshEnabled(true)
                 Log.d(TAG, "App Check debug secret configured from Intent.")
             } else if (metaPrefs.getBoolean(META_DEBUG_TOKEN_INJECTED, false)) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                FirebaseAppCheck.getInstance().setTokenAutoRefreshEnabled(true)
                 Log.d(TAG, "Reusing previously injected AI Studio App Check debug token.")
             } else {
                 Log.i(TAG, "Standalone APK launch detected (no debug token); installing reCAPTCHA App Check.")
@@ -76,6 +81,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         DebugAppCheckProviderFactory.getInstance()
                     )
+                    FirebaseAppCheck.getInstance().setTokenAutoRefreshEnabled(true)
                     Log.w(TAG, "Fell back to DebugAppCheckProviderFactory because reCAPTCHA site key was unavailable.")
                 }
             }
@@ -84,5 +90,29 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    }
+}
+
+/**
+ * Forces Firebase App Check to mint a fresh attestation token (recovers cleanly
+ * when a long-lived session hits an expired or invalid App Check token).
+ */
+suspend fun forceRefreshAppCheckToken(): Boolean = suspendCancellableCoroutine { cont ->
+    try {
+        FirebaseAppCheck.getInstance()
+            .getAppCheckToken(true)
+            .addOnCompleteListener { task ->
+                if (cont.isActive) {
+                    if (!task.isSuccessful) {
+                        Log.w(TAG, "App Check forced refresh failed", task.exception)
+                    } else {
+                        Log.d(TAG, "App Check token force-refreshed successfully.")
+                    }
+                    cont.resume(task.isSuccessful)
+                }
+            }
+    } catch (e: Exception) {
+        Log.w(TAG, "App Check forced refresh threw exception", e)
+        if (cont.isActive) cont.resume(false)
     }
 }
