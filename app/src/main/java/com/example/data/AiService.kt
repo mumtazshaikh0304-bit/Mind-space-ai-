@@ -192,6 +192,23 @@ class AiService {
                 .take(80)
                 .ifBlank { "human heart" }
         }
+
+        fun formatUserFriendlyError(e: Exception): String {
+            val raw = e.message.orEmpty()
+            val lower = raw.lowercase()
+            return when {
+                "app check" in lower || "appcheck" in lower || ("token" in lower && "invalid" in lower) || "401" in lower || "403" in lower -> {
+                    "Security token rejected (App Check: ${getCurrentAppCheckProvider()}). Please check: (1) Internet is ON, (2) Phone Settings → Automatic Date & Time is ON, (3) Latest MindSpaceAi.apk is installed. Tap Retry to refresh token."
+                }
+                "unable to resolve host" in lower || "network" in lower || "timeout" in lower || "failed to connect" in lower -> {
+                    "Network issue — check your internet connection and tap Retry."
+                }
+                "429" in lower || "quota" in lower || "rate limit" in lower || "resource exhausted" in lower -> {
+                    "AI servers are busy right now (rate limit). Wait 15 seconds and tap Retry."
+                }
+                else -> e.localizedMessage?.takeIf { it.isNotBlank() } ?: "AI request failed. Please tap Retry."
+            }
+        }
     }
 
     private fun buildSystemInstruction(
@@ -278,14 +295,19 @@ class AiService {
             if (isAppCheckOrTokenError(e)) {
                 Log.w(TAG, "App Check/token issue on $primaryName; force-refreshing token and retrying once.", e)
                 tokenRefreshed = true
-                forceRefreshAppCheckToken()
-                delay(450L)
-                try {
-                    return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryName) }
-                } catch (retryErr: CancellationException) {
-                    throw retryErr
-                } catch (retryErr: Exception) {
-                    Log.w(TAG, "Retry after token refresh failed on $primaryName; trying $fallbackName", retryErr)
+                val refreshStatus = forceRefreshAppCheckTokenDetailed()
+                if (refreshStatus.ok) {
+                    delay(500L)
+                    try {
+                        return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryName) }
+                    } catch (retryErr: CancellationException) {
+                        throw retryErr
+                    } catch (retryErr: Exception) {
+                        Log.w(TAG, "Retry after token refresh failed on $primaryName; trying $fallbackName", retryErr)
+                    }
+                } else {
+                    Log.w(TAG, "Token refresh failed (${refreshStatus.provider}): ${refreshStatus.message}")
+                    throw IllegalStateException("Firebase App Check token error (${refreshStatus.provider}): ${refreshStatus.message}")
                 }
             } else if (!isTransientFailure(e)) {
                 throw e
@@ -301,12 +323,35 @@ class AiService {
         } catch (e: Exception) {
             if (!tokenRefreshed && isAppCheckOrTokenError(e)) {
                 Log.w(TAG, "Fallback $fallbackName hit App Check/token issue; force-refreshing and retrying once.", e)
-                forceRefreshAppCheckToken()
-                delay(450L)
+                val refreshStatus = forceRefreshAppCheckTokenDetailed()
+                if (!refreshStatus.ok) {
+                    throw IllegalStateException("Firebase App Check token error (${refreshStatus.provider}): ${refreshStatus.message}")
+                }
+                delay(500L)
                 withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, fallbackName) }
             } else {
                 throw e
             }
+        }
+    }
+
+    suspend fun testConnectionHealth(): String {
+        val status = forceRefreshAppCheckTokenDetailed()
+        if (!status.ok) {
+            return "Token FAILED (${status.provider}): ${status.message}\nCheck Automatic Date & Time and internet."
+        }
+        return try {
+            val probe = createTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+            val reply = withTimeout(15_000L) {
+                probe.generateContent("Reply with only the single word: OK").text?.trim().orEmpty()
+            }
+            if (reply.isNotBlank()) {
+                "Connected OK!\nProvider: ${status.provider}\nToken: valid (${status.tokenLength} chars)\nAI reply: $reply"
+            } else {
+                "Token OK (${status.provider}), but AI returned empty reply."
+            }
+        } catch (e: Exception) {
+            "Token minted (${status.provider}, ${status.tokenLength} chars), but AI rejected call:\n${formatUserFriendlyError(e)}"
         }
     }
 

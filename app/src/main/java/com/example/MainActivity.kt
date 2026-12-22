@@ -92,6 +92,7 @@ import com.example.data.FileShareUtils
 import com.example.data.LocalDataStore
 import com.example.data.VoiceAssistantManager
 import com.example.data.configureAppCheck
+import com.example.data.prewarmAppCheckToken
 import com.example.ui.MainTab
 import com.example.ui.MindSpaceViewModel
 import com.example.ui.StudioModule
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
 
         // Required for Firebase AI Logic App Check attestation (works with no login).
         configureAppCheck(this, intent)
+        prewarmAppCheckToken()
 
         enableEdgeToEdge()
         setContent {
@@ -543,10 +545,16 @@ private fun MindSpaceApp() {
                                 viewModel.selectTab(MainTab.SPACE)
                                 viewModel.openModule(StudioModule.LIVE_CAMERA)
                             },
+                            onOpenImageStudio = {
+                                viewModel.selectTab(MainTab.SPACE)
+                                viewModel.openModule(StudioModule.IMAGE)
+                            },
+                            onNewChat = viewModel::startNewChat,
                             onSelectModel = viewModel::setModelMode,
                             onSelectLanguage = viewModel::setLanguage,
                             onSendMessage = viewModel::sendChatMessage,
                             onRegenerate = viewModel::regenerateLastReply,
+                            onRetryError = viewModel::retryLastChatError,
                             onSpeakText = { txt ->
                                 voiceManager.speak(txt, voicePitch, voiceRate, selectedLanguage)
                             },
@@ -665,6 +673,7 @@ private fun MindSpaceApp() {
                                 onToggleTheme = viewModel::setDarkTheme,
                                 onExportBackup = viewModel::exportBackupJson,
                                 onImportBackup = viewModel::importBackupJson,
+                                onTestConnection = viewModel::runConnectionDiagnostics,
                                 onBack = { viewModel.openModule(null) }
                             )
                         }

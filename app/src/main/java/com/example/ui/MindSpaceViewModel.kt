@@ -21,6 +21,7 @@ import com.example.data.LocalDataStore
 import com.example.data.QuizQuestion
 import com.example.data.UserMemory
 import com.example.data.UserProfile
+import com.example.data.forceRefreshAppCheckTokenDetailed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -99,6 +100,7 @@ class MindSpaceViewModel(
     val isTemporaryChat: StateFlow<Boolean> = _isTemporaryChat.asStateFlow()
 
     private var chatJob: Job? = null
+    private var lastFailedPrompt: String? = null
 
     private val _selectedTab = MutableStateFlow(MainTab.CHAT)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -443,21 +445,43 @@ class MindSpaceViewModel(
                         messageCount = finalMessages.size.toLong()
                     )
                 }
+                lastFailedPrompt = null
             } catch (e: TimeoutCancellationException) {
                 _streamingReply.value = null
-                _chatError.value = "Response timed out. Please try again."
+                lastFailedPrompt = effectivePrompt
+                _chatError.value = "Response timed out. Tap Retry to try again."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Chat generation error", e)
                 _streamingReply.value = null
-                _chatError.value = e.localizedMessage ?: "AI generation failed."
+                lastFailedPrompt = effectivePrompt
+                _chatError.value = AiService.formatUserFriendlyError(e)
             } finally {
                 _isChatSending.value = false
                 chatJob = null
             }
         }
     }
+
+    fun retryLastChatError() {
+        if (_isChatSending.value) return
+        val retryPrompt = lastFailedPrompt
+            ?: _messages.value.lastOrNull { it.role == "user" }?.text
+            ?: return
+        viewModelScope.launch {
+            _chatError.value = null
+            _statusMessage.value = "Refreshing security token..."
+            forceRefreshAppCheckTokenDetailed()
+            val idx = _messages.value.indexOfLast { it.role == "user" }
+            if (idx >= 0 && _messages.value.lastOrNull()?.role == "user") {
+                _messages.value = _messages.value.take(idx)
+            }
+            sendChatMessage(retryPrompt)
+        }
+    }
+
+    suspend fun runConnectionDiagnostics(): String = aiService.testConnectionHealth()
 
     fun stopGenerating() {
         val partial = _streamingReply.value?.trim().orEmpty()
@@ -541,7 +565,7 @@ class MindSpaceViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Voice AI error", e)
-                _voiceError.value = e.localizedMessage ?: "Voice AI request failed."
+                _voiceError.value = AiService.formatUserFriendlyError(e)
             } finally {
                 _voiceIsThinking.value = false
             }

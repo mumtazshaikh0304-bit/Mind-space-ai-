@@ -199,6 +199,7 @@ fun ProfileScreen(
     onToggleTheme: (Boolean) -> Unit,
     onExportBackup: (() -> String)? = null,
     onImportBackup: ((String) -> Result<String>)? = null,
+    onTestConnection: (suspend () -> String)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -215,6 +216,8 @@ fun ProfileScreen(
     var checkingUpdate by remember { mutableStateOf(false) }
     var latestRelease by remember { mutableStateOf<ReleaseCheckResult?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
+    var testingConnection by remember { mutableStateOf(false) }
+    var connectionReport by remember { mutableStateOf<String?>(null) }
 
     val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && onImportBackup != null) {
@@ -464,6 +467,71 @@ fun ProfileScreen(
                                 Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Restore")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live AI & App Check Token Diagnostics
+            if (onTestConnection != null) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MindSpaceTokens.colors.subtleBorder, RoundedCornerShape(22.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("AI & Token Health Check", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Test Firebase App Check token refresh and live Gemini response directly on this phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    testingConnection = true
+                                    connectionReport = null
+                                    connectionReport = onTestConnection()
+                                    testingConnection = false
+                                }
+                            },
+                            enabled = !testingConnection,
+                            modifier = Modifier.fillMaxWidth().testTag("test_connection_button")
+                        ) {
+                            if (testingConnection) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Testing token & AI...")
+                            } else {
+                                Text("Test AI & Refresh Token")
+                            }
+                        }
+                        connectionReport?.let { report ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (report.startsWith("Connected OK")) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = report,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (report.startsWith("Connected OK")) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                    modifier = Modifier.padding(12.dp)
+                                )
                             }
                         }
                     }
